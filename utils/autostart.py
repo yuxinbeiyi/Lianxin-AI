@@ -1,7 +1,7 @@
-"""
+r"""
 AutoStart：莲心AI 开机自启动管理
 通过 Windows 注册表 HKCU\...\Run 实现当前用户开机自启。
-启动命令携带 --autostart 参数，用于区分自动启动与手动启动。
+启动命令运行 start_lianxin.pyw，由它启动后端与新版 Tauri 界面。
 """
 
 import os
@@ -21,22 +21,17 @@ _APP_NAME = "LianxinAI"   # 注册表值名（纯英文，避免编码问题）
 # ── 注册表操作 ────────────────────────────────────────────────
 
 def _get_startup_command() -> str:
-    """构建开机自启命令，支持开发环境（.py）和打包后（.exe）"""
+    """Build the autostart command for the new backend + Tauri UI."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    launcher = os.path.join(root, "start_lianxin.pyw")
     if getattr(sys, 'frozen', False):
-        # 打包成 exe 的情况：直接运行 exe 自身
-        exe_path = sys.executable
-        return f'"{exe_path}" --autostart'
-    else:
-        # 开发环境：使用 pythonw.exe 运行 main.py（避免黑窗）
-        python_dir = os.path.dirname(sys.executable)
-        pythonw = os.path.join(python_dir, "pythonw.exe")
-        if not os.path.exists(pythonw):
-            pythonw = sys.executable   # 回退：用 python.exe（会有黑窗）
-        main_py = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "main.py"
-        )
-        return f'"{pythonw}" "{main_py}" --autostart'
+        # 打包后的后端 exe 目前不含 Tauri 前端；如后续打包整套应用，需要在这里指向新的启动器。
+        return f'"{sys.executable}" --autostart'
+    python_dir = os.path.dirname(sys.executable)
+    pythonw = os.path.join(python_dir, "pythonw.exe")
+    if not os.path.exists(pythonw):
+        pythonw = sys.executable
+    return f'"{pythonw}" "{launcher}"'
 
 
 def enable_autostart() -> tuple[bool, str]:
@@ -88,9 +83,9 @@ def is_autostart_enabled() -> bool:
             winreg.HKEY_CURRENT_USER, _REG_KEY,
             0, winreg.KEY_READ
         )
-        winreg.QueryValueEx(key, _APP_NAME)
+        value, _ = winreg.QueryValueEx(key, _APP_NAME)
         winreg.CloseKey(key)
-        return True
+        return str(value) == _get_startup_command()
     except FileNotFoundError:
         return False
     except Exception:

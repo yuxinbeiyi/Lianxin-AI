@@ -187,14 +187,6 @@ def _image_flow_log_poll(message: str) -> None:
         _image_flow_log(f"{message} [sampled 1/60]")
 
 
-LEGACY_FEATURES = {
-    "ripple", "persona", "memory-constellation", "prism-memory",
-    "history", "note", "proactive", "alarm", "reminder",
-    "settings", "api", "network", "capability", "voice-stt", "sound",
-    "qq", "wechat", "study-room", "time-capsule", "data-tide", "galgame",
-    "video-call", "live2d",
-}
-WEBENGINE_FEATURES = {"ripple", "memory-constellation", "study-room", "time-capsule", "data-tide"}
 _CONSTELLATION_BRIDGE_SHIM = """<script>
 (function () {
   var base = '/api/memory-constellation';
@@ -4570,39 +4562,6 @@ class LianxinBridge:
             capsule.emit_state(str(date_str))
             capsule.emit_page_state("today")
 
-    def open_legacy_window(self, feature: str) -> dict:
-        if feature not in LEGACY_FEATURES:
-            raise ValueError(f"不支持的原版界面: {feature}")
-        if feature in WEBENGINE_FEATURES or feature == "live2d":
-            try:
-                webengine_available = importlib.util.find_spec("PyQt5.QtWebEngineWidgets") is not None
-            except ModuleNotFoundError:
-                webengine_available = False
-            if not webengine_available:
-                raise RuntimeError(
-                    "原版 WebEngine 窗口需要 PyQtWebEngine，请在莲心运行环境执行: "
-                    "python -m pip install PyQtWebEngine==5.15.7"
-                )
-        launcher = Path(__file__).with_name("legacy_ui_launcher.py")
-        log_dir = Path(__file__).with_name("logs")
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / f"legacy_ui_{feature}.log"
-        # 每次拉起都轮转，避免子进程日志无界增长（曾累积到 1MB / 1.8 万行，
-        # 且同一条异常被重复打印上万次）。
-        bridge_log.rotate_log(log_path, keep=3)
-        log_file = log_path.open("a", encoding="utf-8")
-        process = subprocess.Popen(
-            [sys.executable, str(launcher), feature],
-            cwd=str(launcher.parent),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-        )
-        # The child owns its process lifetime, but the parent must release its
-        # inherited file handle immediately after spawning it.
-        log_file.close()
-        return {"feature": feature, "pid": process.pid, "mode": "legacy-popup"}
-
     def five_axis(self) -> dict:
         try:
             from brain.emotional import get_manager
@@ -5785,14 +5744,12 @@ class Handler(BaseHTTPRequestHandler):
                 include_data = (query.get("include") or ["1"])[0] != "0"
                 return self._send(bridge.avatar_state(include_data=include_data))
             if path == "/api/tts/status":
-                # 只读接口：前端（GET 轮询）与 legacy_ui_launcher 都走这里；
+                # 只读接口：前端（GET 轮询）与 TTS 状态轮询都走这里；
                 # 缺了它界面会一直拿不到 stage/notice。
                 return self._send(bridge.tts_state())
             if path == "/api/avatar/action":
                 query = parse_qs(urlparse(self.path).query)
                 return self._send(bridge.avatar_action((query.get("action") or [""])[0]))
-            if path == "/api/legacy/windows":
-                return self._send({"items": [item for item in bridge.management()["modules"] if item["id"] in LEGACY_FEATURES]})
             if path == "/api/emotion/five-axis":
                 return self._send(bridge.five_axis())
             if path == "/api/tasks/snapshot":
@@ -6164,8 +6121,6 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/memory-panel/states/"):
                 return self._send(bridge.memory_panel_state_action(path.rsplit("/", 1)[-1], body))
 
-            if path == "/api/legacy/open":
-                return self._send(bridge.open_legacy_window(str(body.get("feature", ""))), 201)
             return self._send({"error": "Not found"}, 404)
         except ValueError as exc:
             return self._send({"error": str(exc)}, 400 if path.startswith(("/api/persona/growth", "/api/memory-panel", "/api/pet")) else 500)

@@ -225,7 +225,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    W["PyQt5 主窗口"] --> SW["StudyRoomWebWindow（独立 QMainWindow）<br/>QWebEngineView + 独立 QWebEngineProfile · QWebChannel"]
+    U["新版 Tauri 界面"] --> SW["/api/study-room/html<br/>Tauri iframe + HTTP RPC"]
     SW --> B["StudyRoomBridge（Python ↔ JavaScript）"]
     B --> F["FocusTimer<br/>专注 / 休息 / 暂停 / 循环状态机"]
     B --> D["StudyDatabase<br/>SQLite 任务、专注、访问、事件和留言"]
@@ -239,7 +239,7 @@ flowchart TB
 - `app.js`：前端状态、QWebChannel 调用、页面切换和局部渲染；
 - `styles.css`：温暖书房视觉、响应式布局、沉浸页面和性能规则。
 
-新版界面通过 `api_server.py` 的 `/api/study-room/html` 在 Tauri iframe 中加载同一套页面，不需要加载 PyQtWebEngine；旧版 PyQt5 界面仍使用 Qt WebEngine 窗口和 QWebChannel 通信。两种承载方式共用同一个 `StudyDatabase` 与专注状态机。
+新版界面通过 `api_server.py` 的 `/api/study-room/html` 在 Tauri iframe 中加载自习室页面；旧版 PyQt5 界面及其 Qt WebEngine 窗口已删除，后端仍复用同一个 `StudyDatabase` 与专注状态机。
 
 窗口使用独立 WebEngine Profile，页面通过本地文件加载，并使用版本查询参数避免旧 CSS/JS 缓存。窗口关闭时会释放 WebEngine、Qt 定时器和房间访问记录，避免反复打开自习室后逐渐卡顿。
 
@@ -413,11 +413,11 @@ QQ 通过 NapCatQQ 的 OneBot v11 WebSocket 接入，桌面端与 QQ/群聊使�
 
 两种窗口都使用独立的 Tauri WebView，与主窗口的深色样式隔离，关闭时释放语音、模型和播放器资源。说话、思考和行走有明确的动作优先级。
 
-旧版 PyQt5 界面仍保留 Galgame 立绘窗口与 `Ctrl+Alt+X` 全局热键，作为兼容入口；Galgame 立绘也会根据莲心的情绪状态切换表情。
+桌宠与 Live2D 已改为新版 Tauri 透明窗口，继续支持 `Ctrl+Alt+X` 全局热键隐藏/显示；旧版 PyQt5 立绘窗口已删除。桌宠会根据莲心的情绪状态切换姿态，Live2D 使用自己的表情与点头/摇头交互。
 
-### 桌面陪伴与窗口形态（旧版）
+### 桌面陪伴与窗口形态（旧版，已删除）
 
-旧版主界面右上角的窗口按钮可在三种形态间切换：标准窗口保留完整功能，紧凑聊天隐藏角色区以节省空间，桌面陪伴则收起主窗口并显示 Galgame 立绘。窗口大小、位置、最大化状态和始终置顶选项可持久保存。
+旧版主界面的三种窗口形态（标准、紧凑聊天、桌面陪伴）已随 PyQt 界面删除；新版使用独立无边框桌宠/Live2D 窗口和共享聊天气泡，详见上一节。
 
 设置页可选择关闭时询问、收进系统托盘或直接退出，也可启用最小化到托盘、后台通知与减少动效。自动化任务完成或失败、莲心主动发起聊天时，隐藏状态下可通过托盘通知提醒。
 
@@ -540,13 +540,13 @@ conda activate lianxin
 pip install -r requirements.txt
 ```
 
-莲心自习室在旧版界面中由 `PyQtWebEngine` 承载 HTML/CSS/JavaScript 前端，它已列在基础依赖中；使用新版界面时，同一页面由 Tauri WebView 通过后端接口加载，不需要 PyQtWebEngine。
+莲心自习室页面由新版界面的 Tauri WebView 通过后端接口加载；旧版 PyQt5 WebEngine 窗口已删除，但后端焦点计时/统计桥接仍临时使用 PyQt 运行时。
 
 ### 安装档案
 
 所有依赖已合并到单一的 `requirements.txt`，按注释分区组织：
 
-- **核心依赖**：默认桌面版（云端对话、SQLite 记忆、PyQt、时间胶囊、自习室与具身模拟器）
+- **核心依赖**：新桌面版（云端对话、SQLite 记忆、PyQt 线程/桥接运行时、时间胶囊、自习室与具身模拟器）
 - **视觉感知**：摄像头、OCR、视觉处理
 - **语音**：本地语音输入与音频处理
 - **RAG**：本地语义记忆检索；会安装 PyTorch 并在首次检索时下载 embedding 模型
@@ -611,11 +611,7 @@ npm run tauri dev
 
 项目当前不再提供 `run.bat` 一键启动脚本，`run.python.txt` 与 `LIANXIN_PYTHON` 也不再被使用。需要固定 Python 解释器时，直接在启动后端的终端里激活对应环境即可。
 
-**旧版 PyQt5 主界面**
-
-```powershell
-python main.py
-```
+旧版 PyQt5 界面、`main.py`、`legacy_ui_launcher.py` 与 `/api/legacy/*` 已于 2026-11-12 删除；新版界面是唯一入口。
 
 ### 可选配置
 
@@ -637,10 +633,8 @@ python main.py
 
 ```
 莲心AI/
-├── main.py                    # 旧版 PyQt5 程序入口、启动体检、单实例保护
 ├── config.py                  # 全局配置管理（模型、API、桥接、决策等）
 ├── api_server.py              # 新版界面后端接口（HTTP/JSON 与事件流）
-├── legacy_ui_launcher.py      # 为新版界面按需拉起旧版 Qt 窗口
 ├── frontend/                  # 新版界面（React + TypeScript + Vite + Tauri 2）
 │   ├── src/                   # 主窗口、管理中心原生面板、服务层
 │   ├── src-tauri/             # Tauri 2 壳与窗口权限
@@ -673,13 +667,12 @@ python main.py
 │   ├── physical/              # 具身智能模拟（坦克导航与物理运行时）
 │   ├── mcp/                   # MCP 服务接入
 │   └── ...                    # 其他核心模块
-├── gui/                       # 旧版 PyQt5 界面与 Web 页面
-│   ├── main_window.py         # 主窗口
-│   ├── alarm_dialog.py        # 旧版闹钟/提醒/待办/自动化面板
-│   ├── galgame/               # Galgame 立绘与 Live2D Web 播放器
-│   ├── study_room/            # 莲心自习室（WebEngine + QWebChannel）
-│   ├── time_capsule/          # 时间胶囊（WebEngine + QWebChannel）
-│   └── ...                    # 其他界面组件
+├── gui/                       # 新版后端复用的数据/桥接模块与 Web 页面资源（旧 PyQt 窗口已删除）
+│   ├── achievement/           # 数据潮汐统计服务与页面资源
+│   ├── galgame/               # 桌宠精灵帧、Live2D 播放器页面与资源
+│   ├── study_room/            # 自习室数据库/报告/计时桥接与页面资源
+│   ├── time_capsule/          # 时间胶囊数据库/日记读取/桥接与页面资源
+│   └── ...                    # 其他共享业务模块
 ├── workers/                   # 后台工作线程（模型、主动行为、记忆、桥接、语音）
 ├── utils/                     # 工具函数（主动聊天、闹钟、备忘、音乐、网络面板等）
 ├── skills/                    # 可插拔技能包
@@ -773,7 +766,7 @@ MIT 许可证仅覆盖项目维护者拥有著作权的源代码；第三方依�
 ## 参考与致谢
 
 - [LiteLLM](https://github.com/BerriAI/litellm) — 统一大模型调用网关
-- [PyQt5](https://www.riverbankcomputing.com/software/pyqt/) — 桌面 GUI 框架
+- [PyQt5](https://www.riverbankcomputing.com/software/pyqt/) — 剩余后端 Qt 线程/桥接运行时（非界面）
 - [AstrBot](https://github.com/AstrBotProject/AstrBot) — 多平台消息桥接
 - [SiliconFlow](https://siliconflow.cn/) — 云端视觉 API
 - [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) — 语音合成

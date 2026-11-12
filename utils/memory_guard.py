@@ -47,7 +47,7 @@ _last_critical_dump = 0.0
 
 
 def _fault_log_path() -> str:
-    """fault.log 绝对路径（与 main.py 保持一致）。"""
+    """fault.log 绝对路径（与 api_server.py 保持一致）。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(root, "logs", "fault.log")
 

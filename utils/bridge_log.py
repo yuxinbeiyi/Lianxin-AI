@@ -1,7 +1,7 @@
 """Lianxin bridge runtime log.
 
 Tees the api_server console output to logs/debug.log, mirroring the legacy
-main.py ``_TeeWriter`` behaviour so the bat launcher can show the same kind of
+api_server.py ``_TeeWriter`` behaviour so the bat launcher can show the same kind of
 transparent backend activity (startup flow, memory heartbeat, music watcher,
 MCP, watchdog, API requests).
 

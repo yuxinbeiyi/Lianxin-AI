@@ -1855,21 +1855,6 @@ function ManagementPanel({
       <div className="module-list">
         {modules.map((module) => {
           const legacy = legacyFeatureIds.has(module.id as LegacyFeature);
-          const embedded = [
-            "history",
-            "note",
-            "prism-memory",
-            "alarm",
-            "settings",
-            "api",
-            "proactive",
-            "memory-constellation",
-            "ripple",
-            "data-tide",
-            "study-room",
-            "time-capsule",
-            "vision",
-          ].includes(module.id);
           return (
             <button
               className="module-entry"
@@ -1890,9 +1875,7 @@ function ManagementPanel({
               </span>
               <span>
                 {legacy
-                  ? embedded
-                    ? "新版界面"
-                    : "原版窗口"
+                  ? "新版界面"
                   : module.available
                     ? "可用"
                     : "未连接"}
@@ -3024,9 +3007,7 @@ export function App() {
       return;
     }
     setPanel("none");
-    void lianxinApi
-      .openLegacy(feature)
-      .catch((error) => window.alert(`原版窗口启动失败：${String(error)}`));
+    window.alert(`该功能尚未迁移到新版界面：${feature}`);
   };
   const handleWorkspaceChange = (workspace: WorkspaceId) => {
     const feature =

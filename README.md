@@ -7,7 +7,6 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12"/>
   <img src="https://img.shields.io/badge/New%20UI-React%20%2B%20Tauri%202-24C8DB?logo=tauri&logoColor=white" alt="React and Tauri 2"/>
-  <img src="https://img.shields.io/badge/Legacy%20UI-PyQt5-41CD52?logo=qt&logoColor=white" alt="PyQt5"/>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white" alt="Windows 10 and 11"/>
   <img src="https://img.shields.io/badge/LLM-LiteLLM-orange" alt="LiteLLM"/>
   <img src="https://img.shields.io/badge/Memory-SQLite%20%2B%20RAG-blue" alt="SQLite and RAG"/>
@@ -16,7 +15,7 @@
 
 > A Windows desktop AI companion with persistent memory, emotional state, editable personas, and proactive behaviors.
 
-It ships two desktop interfaces that share one Python core: the recommended **React + TypeScript + Vite + Tauri 2** interface under `frontend/`, backend-served by `api_server.py`, and the classic **PyQt5** interface. Both drive cloud or local LLMs through LiteLLM and use the same AgentCore, memory store, persona state, tools, and local configuration.
+The project now uses the **React + TypeScript + Vite + Tauri 2** interface under `frontend/` as its only desktop UI. The legacy PyQt5 interface code was removed on 2026-11-12. The UI is backend-served by `api_server.py` and drives cloud or local LLMs through LiteLLM using the same AgentCore, memory store, persona state, tools, and local configuration; a few backend thread/bridge modules still temporarily use the PyQt5 runtime, but no PyQt windows remain.
 
 The project is inspired by the Endless Library setting from *Anomaly Handler*. It is designed as an AI character that can converse, remember, help with daily work, interact with local tools under permission boundaries, and reach users through optional QQ and WeChat bridges.
 
@@ -53,7 +52,7 @@ The project is inspired by the Endless Library setting from *Anomaly Handler*. I
 |---|---|
 | New UI | React + TypeScript + Vite + Tauri 2 shell with workspace navigation, chat area, companion rail, input bar, and a native management center |
 | Management center | Native panels for alarms, proactive chat, capability hub, speech transcription, sound/network/global settings, API keys, QQ/WeChat chat, decision hub, and persona hub |
-| Legacy UI | PyQt5 main window retaining the original star maps, prism memory, Study Room, Time Capsule, and global hotkey entry points |
+| Backend runtime | Python + `api_server.py`; a few thread/bridge modules still temporarily use PyQt5, but no UI windows | Running |
 | Conversational AI | Multi-turn chat, context compression, tool calling, retry handling, stale-response protection, and segmented replies |
 | Model providers | DeepSeek, Agnes AI, OpenAI-compatible endpoints, and local Ollama models |
 | Decision hub | Chat/agent routing plus recall and memory-flashback decisions, using a local `d3-edge` model or a cloud decision model with budget and fallback rules |
@@ -81,7 +80,7 @@ The project is inspired by the Endless Library setting from *Anomaly Handler*. I
 
 ## New Management Center
 
-The new UI's primary navigation contains **chat, music, Time Capsule, Prism Memory, and Study Room**. The management center opens settings and record panels as separate native windows or embedded pages, centralizing settings that previously lived in separate Qt dialogs. Most panels are native React windows backed by the same configuration and state as the legacy UI; the existing star-map, ripple, Data Tide, Study Room, and Time Capsule web pages are embedded through the backend. Entries not yet migrated, such as Prism Memory, still open the legacy Qt window.
+The new UI's primary navigation contains **chat, music, Time Capsule, Prism Memory, and Study Room**. The management center opens settings and record panels as separate native windows or embedded pages backed by the same configuration and state. Star Map, Ripple, Data Tide, Study Room, and Time Capsule pages are embedded through the backend. All formerly legacy entries, including Prism Memory, History, Notes, the desktop pet, and Live2D, now use native React/Tauri windows.
 
 | Group | Panels |
 |---|---|
@@ -97,7 +96,7 @@ The new UI's primary navigation contains **chat, music, Time Capsule, Prism Memo
 - **Persona hub** includes the growth timeline / shared growth center, where growth events can be accepted, reverted, or dismissed per evidence.
 - **Decision hub** configures chat/agent routing, the local or cloud decision model used by recall and memory flashback, budgets, timeouts, and fallback.
 - **QQ chat / WeChat chat** manage bridge connection, reply pacing, segmentation, rate limits, poke replies, voice replies, and cross-chat context.
-- **History and notes** use the native History window and the legacy notes entry respectively, keeping the existing conversation and note storage.
+- **History and notes** use native History and Note panels/windows, keeping the existing conversation and note storage.
 
 ## Feature Demonstrations
 
@@ -119,7 +118,7 @@ Music Space plays from NetEase Cloud Music as its primary source, with playlists
 
 ### Desktop pet and Live2D
 
-The new UI can open a transparent **desktop pet window** or a **Live2D window** from the main window. The pet supports idle, sit, sleep, happy, study, and think poses plus left/right movement; you can chat directly inside the window, use the action menu, mute, minimize, and pin it. The Live2D window supports model expressions, nodding/shaking, cursor following, and the same shared chat history. Both are independent Tauri WebViews that can be placed anywhere on the desktop. The legacy PyQt5 UI retains its Galgame window and `Ctrl+Alt+X` global hotkey.
+The new UI can open a frameless transparent **desktop pet window** or a **Live2D window** from the main window, with a separate light chat bubble. The pet supports idle, sit, sleep, happy, study, and think poses, left/right movement, dragging, wheel scaling, a middle-click action menu, and a right-click chat toggle; Live2D supports cursor following, head pats/taps, expressions, nodding/shaking, and speaking/thinking motions. `Ctrl+Alt+X` toggles the pet globally; transparent areas click through to the desktop, and the bubble shares chat/TTS state with the main UI. The legacy PyQt5 interface has been removed.
 
 ### Video and voice calls
 
@@ -133,7 +132,6 @@ The video-call interface combines Lianxin's portrait/video, voice input, live su
 flowchart TB
     I[Text / Voice / QQ / WeChat / Camera / Desktop capture]
     U1[New UI: React + TypeScript + Vite + Tauri 2]
-    U2[Legacy UI: PyQt5 main window]
     S[api_server.py / LianxinBridge]
     A[AgentCore]
     M[Persona snapshot / Prism Memory / current state / emotion / skill catalog]
@@ -142,13 +140,12 @@ flowchart TB
     R[Retries + fallbacks + loop breakers + memory extraction + workflow and execution engine]
     O[Chat + pet windows + animation + star maps + Study Room + Time Capsule + bridges + voice output]
     I --> U1 --> S --> A
-    I --> U2 --> A
     A --> M
     A --> D --> T
     T --> R --> O
 ```
 
-Both interfaces share the same backend and business core. The new UI reads and writes sessions, configuration, and runtime state through `api_server.py` HTTP and event endpoints; the legacy UI calls the same Python modules directly.
+The new UI reads and writes sessions, configuration, and runtime state through `api_server.py` HTTP and event endpoints; the legacy PyQt5 interface has been removed, while a few backend Qt thread/bridge modules are still being migrated.
 
 ### Request lifecycle
 
@@ -230,7 +227,7 @@ The native proactive panel exposes all weights, cooldowns, observation devices, 
 
 ### Study Room and Time Capsule
 
-The Study Room provides a focused, independent workspace with a task list, Pomodoro-style timer, immersive focus mode, growth records, annual heatmap, wallpapers, and companion notes. Its Python services communicate with the embedded HTML/CSS/JavaScript frontend through QWebChannel in the legacy UI; the new UI loads the same page through `/api/study-room/html` inside a Tauri iframe and does not require PyQtWebEngine.
+The Study Room provides a focused, independent workspace with a task list, Pomodoro-style timer, immersive focus mode, growth records, annual heatmap, wallpapers, and companion notes. Its page is loaded through `/api/study-room/html` inside a Tauri iframe; the legacy Qt WebEngine window was removed, and the backend still reuses the same `StudyDatabase` and focus state machine.
 
 Time Capsule offers paired journal pages, a time corridor, a private tree-hole space, collections, legacy-diary migration, and explicit links to long-term memory. The new UI can open the full page through `/api/time-capsule/html` and also provides a lightweight native workspace. Both keep their data locally.
 
@@ -253,7 +250,7 @@ The application contains two interactive, read-only visualizations.
 - **Memory Star Map** shows memory objects, relations, source messages, timelines, and detail panels.
 - **Ripple Star Map** shows current emotional state, important events, relationship signals, and historical snapshots.
 
-Both are rendered with Canvas 2D. The new UI serves the same pages through `api_server.py` and embeds them in a Tauri iframe; the legacy UI uses Qt WebEngine and QWebChannel. A node can request a snapshot or open its source record, but browser-side views cannot directly modify memory.
+Both are rendered with Canvas 2D. The new UI serves the same pages through `api_server.py` and embeds them in a Tauri iframe; the legacy Qt WebEngine windows were removed. A node can request a snapshot or open its source record, but browser-side views cannot directly modify memory.
 
 ![Memory Star Map](assets/预览图/星图系统1.jpg)
 
@@ -294,7 +291,7 @@ Voice capabilities include local FunASR and Whisper, plus Volcano and Aliyun clo
 
 ![Galgame mode, vision, and browsing](assets/预览图/Galgame模式+视觉理解+网页浏览.jpg)
 
-Optional modes include the native desktop pet and Live2D windows, a legacy Galgame presentation, legacy desktop companion window states, standby voice companionship, shoulder-mounted camera control, ESP32-CAM video streaming, and face tracking with a local face box, error vector, and pan/tilt closed loop. Hardware and browser capabilities remain opt-in and are constrained by the same permission and safety layers as other tools.
+Optional modes include the native desktop pet and Live2D windows, standby voice companionship, shoulder-mounted camera control, ESP32-CAM video streaming, and face tracking with a local face box, error vector, and pan/tilt closed loop. Hardware and browser capabilities remain opt-in and are constrained by the same permission and safety layers as other tools.
 
 The shoulder device can be observed and controlled through the Cloud Relay: photo capture, device status, temperature and humidity, pan/tilt commands, and the ESP32-CAM stream are exposed as separate capabilities. For same-network use, run `python tools/esp32_relay_server.py` locally and point the device at the computer's LAN address; the protocol is unchanged and no cloud relay is needed. Face tracking can run independently from the LLM after the stream is connected.
 
@@ -394,14 +391,7 @@ Alternatively, run `frontend\start_ui.cmd`, which is equivalent to `npm run taur
 
 The previous `run.bat` one-click launcher has been removed; `run.python.txt` and `LIANXIN_PYTHON` are no longer used. Activate the desired Python environment in the backend terminal instead.
 
-The legacy PyQt5 window is still available:
-
-```powershell
-conda create -n lianxin python=3.12
-conda activate lianxin
-pip install -r requirements.txt
-python main.py
-```
+The legacy PyQt5 interface, `main.py`, `legacy_ui_launcher.py`, and `/api/legacy/*` were removed on 2026-11-12. Start the backend as shown above and open the Tauri UI; it is the only desktop entry.
 
 ### Dependency Profiles
 
@@ -462,16 +452,14 @@ QQ and WeChat bridges are optional. The native QQ/WeChat chat panels manage conn
 
 ```text
 Lianxin-AI/
-├── main.py                 # Legacy PyQt5 entry point and startup checks
 ├── config.py               # Configuration and provider settings
-├── api_server.py           # HTTP/JSON backend for the new UI
-├── legacy_ui_launcher.py   # Opens legacy Qt windows on demand for the new UI
-├── frontend/               # New React + TypeScript + Vite + Tauri 2 UI
+├── api_server.py           # HTTP/JSON backend for the UI
+├── frontend/               # React + TypeScript + Vite + Tauri 2 UI
 │   ├── src/                # Main window, native panels, service layer
 │   ├── src-tauri/          # Tauri 2 shell and window permissions
 │   └── start_ui.cmd        # Starts the UI only (backend runs separately)
 ├── brain/                  # Agent, tools, memory, decision, emotion, personas, MCP
-├── gui/                    # Legacy PyQt5 UI, web windows, Galgame/Live2D
+├── gui/                    # Shared backend data/bridge modules and web assets (legacy Qt windows removed)
 ├── workers/                # Background model, proactive, bridge, voice, maintenance workers
 ├── utils/                  # Schedulers, panel services, and shared utilities
 ├── skills/                 # Pluggable skill packages
@@ -534,7 +522,7 @@ Read [ASSET_NOTICE.md](ASSET_NOTICE.md) for asset availability and additional co
 ## Acknowledgements
 
 - [LiteLLM](https://github.com/BerriAI/litellm) for unified LLM access
-- [PyQt5](https://www.riverbankcomputing.com/software/pyqt/) for the legacy desktop UI
+- [PyQt5](https://www.riverbankcomputing.com/software/pyqt/) for the remaining backend Qt thread/bridge runtime
 - [Tauri](https://tauri.app/) and [React](https://react.dev/) for the new desktop interface
 - [AstrBot](https://github.com/AstrBotProject/AstrBot) for messaging-bridge support
 - [SiliconFlow](https://siliconflow.cn/) for cloud visual APIs

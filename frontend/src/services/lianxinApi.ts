@@ -767,7 +767,6 @@ export const lianxinApi = {
   saveSettingsPanels: (payload: Partial<{ global: Partial<SettingsPanelState["global"]>; avatar: Partial<SettingsPanelState["avatar"]>; performance: Partial<SettingsPanelState["performance"]>; quickLaunch: SettingsPanelState["quickLaunch"]; sound: Partial<SettingsPanelState["sound"]>; preview: boolean }>) => request<SettingsPanelState>("/settings/panels", { method: "POST", body: JSON.stringify(payload) }),
   saveAvatarImage: (role: "assistant" | "user" | "character", data: string, sourcePath?: string) => request<AvatarState>("/settings/avatar-image", { method: "POST", body: JSON.stringify({ role, data, sourcePath }) }),
   avatarAction: (action: "tap" | "headpat") => request<{ action: string; accepted?: boolean; sound?: boolean; response?: string; counterAction?: string; message?: string }>(`/avatar/action?action=${action}`),
-  openLegacy: (feature: LegacyFeature) => request<{ feature: string; pid: number; mode: string }>("/legacy/open", { method: "POST", body: JSON.stringify({ feature }) }),
   visionState: () => request<VisionState>("/vision/state"),
   visionStart: () => request<VisionState>("/vision/start", { method: "POST", body: "{}" }),
   visionStop: () => request<VisionState>("/vision/stop", { method: "POST", body: "{}" }),
