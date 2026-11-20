@@ -88,6 +88,21 @@ def _answer_fingerprint(text: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8", errors="ignore")).hexdigest()
 
 
+class _SimpleSendResponse:
+    """轻量发送结果，兼容底层 WxResponse 的 .is_success / .get() 用法。"""
+    def __init__(self, ok: bool, text: str = "", message: str = ""):
+        self.is_success = bool(ok)
+        self._text = text or ""
+        self._message = message or ("消息已发送" if ok else "发送失败")
+
+    def get(self, key, default=None):
+        if key == "content":
+            return self._text
+        if key in ("message", "msg", "error"):
+            return self._message
+        return default
+
+
 def _read_json(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -192,6 +207,8 @@ class WeChatLocalWorker(QObject):
         # 会话历史（短期上下文）
         self._histories = defaultdict(lambda: deque(maxlen=8))
         self._context_rounds = 4
+        # wxid -> 显示昵称缓存（智能发送时判断是否当前会话，避免重复查库）
+        self._display_name_cache: dict = {}
 
         # 计数/频率
         self._daily_counts: dict = {}
@@ -295,6 +312,54 @@ class WeChatLocalWorker(QObject):
             _atomic_write_json(self._outbound_path, snapshot)
         except Exception:
             pass
+
+    def _smart_send(self, text: str, target: str):
+        """智能发送：当前微信窗口已是目标会话时，跳过搜索直接输入发送。
+
+        背景：底层 `quick_send()` 每次新建 WeChatGUI 实例，`_current_chat` 永远
+        为 None，导致每发一条都要重新走「搜索栏→点选联系人→点输入框」的完整
+        流程，非常冗余。这里在发送前先读取微信当前会话昵称，与目标比对：
+          - 一致（例如连续私聊同一个人）：用 UIA 直接粘贴+回车，只操作输入框；
+          - 不一致（换了会话/群聊/读不到）：回退到底层完整 quick_send 流程。
+
+        Args:
+            text: 要发送的文本
+            target: 目标会话标识（私聊是 wxid，群聊是群名）
+        Returns:
+            带 .is_success 与 .get('message') 的响应对象（兼容底层用法）
+        """
+        import wechatauto as wt
+        try:
+            from wechatauto.uia_driver import WeChatUIA
+
+            # 目标显示名：群聊直接是群名；私聊 wxid 需解析为昵称/备注
+            want_name = str(target or "")
+            if want_name and not _is_group(want_name) and want_name.startswith("wxid_"):
+                cached = self._display_name_cache.get(want_name)
+                if not cached:
+                    try:
+                        if self._db is not None:
+                            hits = self._db.search_contact(want_name)
+                            if hits:
+                                cached = (hits[0].get("remark") or hits[0].get("nick_name") or "")
+                    except Exception:
+                        cached = ""
+                    self._display_name_cache[want_name] = cached or want_name
+                want_name = cached or want_name
+
+            uia = WeChatUIA()
+            if uia.ensure_window():
+                current = uia.current_chat()
+                # 当前会话就是目标：只操作输入框，不搜索、不重开会话
+                if current and want_name and (current == want_name or want_name in current or current in want_name):
+                    if uia.send_text(text):
+                        self._log(f"[微信本地] 复用当前会话直接发送：{current}")
+                        return _SimpleSendResponse(True, text)
+        except Exception:
+            pass  # 任何异常都回退到底层完整流程
+
+        # 回退：底层完整发送（打开会话/输入/发送，带重试）
+        return wt.quick_send(text, target, verify=False)
 
     # ==================== 生命周期 ====================
     def _acquire_mutex(self):
@@ -540,7 +605,8 @@ class WeChatLocalWorker(QObject):
                         elapsed = time.time() - self._last_global_send
                         if elapsed < gap:
                             self._stop_event.wait(gap - elapsed)
-                    result = wt.quick_send(seg, target, verify=False)
+                    # 智能发送：当前窗口已是目标会话时只点输入框，不再重新搜索
+                    result = self._smart_send(seg, target)
                     self._last_global_send = time.time()
                     if not result.is_success:
                         raise RuntimeError(f"发送失败：{result.get('message')}")
