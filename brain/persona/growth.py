@@ -22,7 +22,7 @@ VALID_STATUSES = {"pending", "applied", "reverted", "dismissed", "expired", "sup
 ALLOWED_FIELDS = {"response_length", "response_structure", "interaction_tone", "teasing_level", "topic_interest", "proactive_preference", "fact_verification", "support_style"}
 NON_DURABLE = r"今天|今晚|这次|这一[轮次]|本轮|这周|本周|这几天|这段时间|最近|暂时|暂且|目前|现在|假如|假设|举例|比如|例如|示例|开玩笑|不要记|别记|不用记|不保存|不要保存|不希望你|不是让你|不是要你"
 SENSITIVE = r"密码|口令|api[_ -]?key|access[_ -]?token|身份证"
-SCENES = {"all", "main_chat", "proactive", "qq_chat", "tree_hole", "study_room", "time_capsule", "bilibili_comment"}
+SCENES = {"all", "main_chat", "proactive", "qq_chat", "wechat_chat", "tree_hole", "study_room", "time_capsule", "bilibili_comment"}
 PREFERENCE_TEXT = {
     ("response_length", "compact"): "日常交流默认简洁，用户要求详细或任务需要时充分展开。",
     ("response_length", "detailed"): "默认补充必要背景和步骤，用户要求简短时收敛。",

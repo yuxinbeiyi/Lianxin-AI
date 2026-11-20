@@ -12,10 +12,11 @@
        ↓ 回复文本
     wechatauto.quick_send → 微信窗口
 
-接口与 WeChatBridgeWorker 保持一致，便于 api_server.py 的 WeChatBridgeRuntime 托管：
+接口由 api_server.py 的 WeChatBridgeRuntime 托管：
     start_bridge() / stop_bridge() / is_running() / reload_config()
     信号 log_message(str) / connection_changed(bool)
     属性 last_error / stats
+（旧 webhook 通道 WeChatBridgeWorker 已删除，owner 分级逻辑迁至 wechat_owner_agent.py）
 
 阶段 1 状态：群聊原生 @ 触发 + 私聊（按 private_scope 开关），纯文本，
              通用模型调用；去重、基础风控、节奏已接线。阶段 2/3 继续增强。
@@ -38,6 +39,7 @@ from typing import Optional
 from PyQt5.QtCore import QObject, pyqtSignal
 
 from config import get_wechat_timing_config, get_wechat_bridge_config, get_api_config
+from workers.wechat_owner_agent import WeChatAgentMixin, WeChatMessage
 
 logger = logging.getLogger("WeChatLocal")
 
@@ -59,6 +61,17 @@ def _text(value) -> str:
 
 def _strip_group_sender_prefix(text: str) -> str:
     return re.sub(r"^(?:wxid_[0-9A-Za-z_-]+|[^:\r\n]+@chatroom):\s*", "", text, count=1)
+
+
+def _group_sender_wxid(text: str) -> str:
+    """从群聊消息的 content 前缀提取真实发送者 wxid。
+
+    微信 4.x 群里 sender_id 是本地数字（1/5/7），真实 wxid 只在 content 里的
+    `wxid_xxx:\\n...` 前缀中。用它做 owner 判定和 agent participant_id，
+    否则群聊里主人（大号）@ 莲心会被误判成客人，记忆/工具被封锁。
+    """
+    match = re.match(r"^(wxid_[0-9A-Za-z_-]+)\s*:\s*", str(text or ""))
+    return match.group(1) if match else ""
 
 
 def _is_group(username: str) -> bool:
@@ -159,7 +172,7 @@ def _make_group_listener_class(base):
     return _AllGroupListener
 
 
-class WeChatLocalWorker(QObject):
+class WeChatLocalWorker(WeChatAgentMixin, QObject):
     """本地微信直连 worker。"""
 
     log_message = pyqtSignal(str)
@@ -172,6 +185,11 @@ class WeChatLocalWorker(QObject):
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
+        # AgentCore 会话缓存与持久化映射（阶段 3）
+        self._agent_lock = threading.Lock()
+        self._agents: dict = {}
+        self._session_map = self._load_session_map()
+        self.agent_scene = "wechat_chat"  # AgentCore 场景（莲心人格场景规则）
         self.last_error = ""
         self._callback = callback_callback
 
@@ -240,7 +258,11 @@ class WeChatLocalWorker(QObject):
         self._think_delay = (float(timing.get("think_delay_min", 1)), float(timing.get("think_delay_max", 3)))
         self._min_reply_interval = float(timing.get("min_reply_interval", 1))
         self._segment_threshold = (int(timing.get("segment_threshold_min", 200)), int(timing.get("segment_threshold_max", 400)))
+        self._segment_interval = (float(timing.get("segment_interval_min", 3)), float(timing.get("segment_interval_max", 8)))
         self._global_send_interval = (float(timing.get("global_send_interval_min", 1)), float(timing.get("global_send_interval_max", 2)))
+        # 模拟打字速度（字/分钟）：UIA 整段粘贴无法真逐字上屏，用它在发送前
+        # 追加一段与回复长度成正比的"拟态打字耗时"，让节奏更接近真人。
+        self._type_speed = (float(timing.get("type_speed_min", 100)), float(timing.get("type_speed_max", 200)))
         self._limit_enabled = bool(timing.get("limit_enabled", True))
         self._daily_limit_other = int(timing.get("daily_limit_other", 10))
         self._per_group_daily_limit = int(timing.get("per_group_daily_limit", 90))
@@ -288,12 +310,18 @@ class WeChatLocalWorker(QObject):
         if self_nick and sender_name and sender_name == self_nick:
             return True
 
-        # 3) 兼容旧版：sender_id==2 仍是自己（旧微信）
-        try:
-            if int(message.get("sender_id") or 0) == 2:
-                return True
-        except (TypeError, ValueError):
-            pass
+        # 3) sender_id 兜底（仅私聊）：
+        #    本机微信 4.2 私聊里「自己 real_sender_id=1、对方=5」（旧版自己=2），
+        #    且 sender_username 解析成数字字符串，昵称兜底失效。私聊会话只监听
+        #    owner/白名单，除对方外出现自己的 id 即为自己发出的消息。
+        #    群聊不用此判断（群友 id 可能撞号），群聊靠 @ 检查 + 指纹两道防线。
+        if not _is_group(conversation):
+            try:
+                sid = int(message.get("sender_id") or 0)
+                if sid in (1, 2):
+                    return True
+            except (TypeError, ValueError):
+                pass
 
         return False
 
@@ -350,8 +378,16 @@ class WeChatLocalWorker(QObject):
             uia = WeChatUIA()
             if uia.ensure_window():
                 current = uia.current_chat()
-                # 当前会话就是目标：只操作输入框，不搜索、不重开会话
-                if current and want_name and (current == want_name or want_name in current or current in want_name):
+                # UIA 有时会把输入框周边的控件文字粘到会话名后面
+                # （例：读到「雨心长按鼠标 语音输入」，实际会话名是「雨心」）。
+                # 归一化后：精确相等，或目标是当前名的前缀，即判定为同一会话。
+                current_clean = re.sub(r"\s+", "", current or "")
+                want_clean = re.sub(r"\s+", "", want_name or "")
+                same_chat = bool(
+                    current_clean and want_clean
+                    and (current_clean == want_clean or current_clean.startswith(want_clean))
+                )
+                if same_chat:
                     if uia.send_text(text):
                         self._log(f"[微信本地] 复用当前会话直接发送：{current}")
                         return _SimpleSendResponse(True, text)
@@ -429,6 +465,14 @@ class WeChatLocalWorker(QObject):
     def is_running(self) -> bool:
         return self._running
 
+    def is_connected(self) -> bool:
+        """是否已真正连上微信并开始监听（供 Runtime.status() 查询，避免依赖异步信号）。"""
+        return bool(
+            self._running
+            and self._listener is not None
+            and self._self_info.get("username")
+        )
+
     # ==================== 主循环 ====================
     def _run(self):
         try:
@@ -467,6 +511,9 @@ class WeChatLocalWorker(QObject):
                     except Exception as exc:
                         self._log(f"[微信本地] 私聊监听添加失败 {target}: {exc}")
 
+            # 启动前先跳过历史消息，避免把上次聊过的旧消息（含自己旧回复）当新消息重放
+            self._skip_history(listener)
+
             # 启动底层轮询线程（关键：不调用 start() 则 _poll_once 永不执行，收不到任何消息）
             listener.start()
 
@@ -486,6 +533,33 @@ class WeChatLocalWorker(QObject):
             with self._lock:
                 self._running = False
             self.connection_changed.emit(False)
+
+    def _skip_history(self, listener):
+        """启动时把每个监听会话的水位推进到最新消息，避免重放历史。
+
+        根因：listener 从持久化的 watermark 继续读，重启后会把"上次聊过的旧消息"
+        （包括莲心自己上次发的回复）当成新消息重新处理，造成重复回复；自己旧回复
+        的指纹已不在内存缓存中，自回复防护拦不住，于是又触发一次慢调用，把真正的新
+        消息堵在队列后面。这里在启动监听前先把水位推到各会话最新 seq，从源头跳过。
+        """
+        skipped = 0
+        for user in list(getattr(listener, "_callbacks", {}).keys()):
+            try:
+                msgs = self._db.get_messages(user, limit=1)
+                if not msgs:
+                    continue
+                latest = int(msgs[0].get("sort_seq") or 0)
+                if latest > int(getattr(listener, "_watermark", {}).get(user, 0) or 0):
+                    listener._watermark[user] = latest
+                    skipped += 1
+            except Exception:
+                continue
+        try:
+            listener.save_watermark(force=True)
+        except Exception:
+            pass
+        if skipped:
+            self._log(f"[微信本地] 已跳过 {skipped} 个会话的历史消息，只处理启动后的新消息")
 
     def _refresh_stats(self):
         try:
@@ -515,6 +589,9 @@ class WeChatLocalWorker(QObject):
 
         self.stats["messages_seen"] += 1
 
+        # 群聊真实发送者 wxid（藏在 content 前缀里），私聊恒为空
+        group_sender_wxid = ""
+
         if group:
             # 群：检查白名单群
             if self._group_reply_scope == "selected" and conversation not in self._allowed_rooms:
@@ -524,13 +601,23 @@ class WeChatLocalWorker(QObject):
             visible = bool(nick and ("@" + nick + "\u2005") in content)
             if not visible:
                 return
-            prompt = content.replace("@" + nick, "", 1).lstrip(" \t\u2005,:：，")
+            # 群聊 content 带真实 wxid 前缀（wxid_xxx:\n@莲心AI ...），
+            # 必须先解析出 wxid 用于 owner 判定，再把前缀剥离后作为 prompt。
+            group_sender_wxid = _group_sender_wxid(content)
+            prompt = _strip_group_sender_prefix(content)
+            prompt = prompt.replace("@" + nick, "", 1).lstrip(" \t\u2005,:：，")
             if not prompt:
                 return
             self.stats["mentions_handled"] += 1
-            session_key = f"group:{conversation}:{message.get('sender_username') or message.get('sender_id')}"
+            sender_key = group_sender_wxid or str(message.get("sender_username") or message.get("sender_id"))
+            session_key = f"group:{conversation}:{sender_key}"
             target = self._group_names.get(conversation) or conversation
-            is_owner = str(message.get("sender_username") or "") == self._owner_id
+            # 群聊里大号（主人）@ 时，真实 wxid 藏在 content 前缀里，
+            # sender_username 只是本地数字；用解析出的 wxid 判 owner，
+            # 否则群聊里主人也被当客人 → 记忆/工具被封锁。
+            is_owner = group_sender_wxid == self._owner_id if group_sender_wxid else (
+                str(message.get("sender_username") or "") == self._owner_id
+            )
         else:
             # 私聊：按 private_scope 判定
             if self._private_scope == "whitelist" and conversation not in self._allowed:
@@ -573,8 +660,22 @@ class WeChatLocalWorker(QObject):
             return
 
         try:
-            # 调用模型（阶段 1 通用模型，阶段 3 换 AgentCore）
-            answer = self._ask_model(prompt, session_key)
+            # 生成回复（阶段 3：莲心 AgentCore，带人格/长期记忆/情感/工具）
+            ctx = {
+                "session_key": session_key,
+                "group": group,
+                "conversation": conversation,
+                "sender_id": str(message.get("sender_username") or message.get("sender_id") or ""),
+                "group_sender_wxid": group_sender_wxid,
+                # 私聊用会话对象 wxid、群聊用 content 前缀里的真实 wxid 查通讯录，
+                # 才能显示「雨心」而不是数字 ID/「朋友」。
+                "sender_name": self._sender_display_name(
+                    (conversation if not group else (group_sender_wxid or str(message.get("sender_username") or message.get("sender_id") or ""))),
+                    fallback="群友" if group else "朋友",
+                ),
+                "is_owner": is_owner,
+            }
+            answer = self._ask_model(prompt, ctx)
             if not answer:
                 return
 
@@ -589,17 +690,27 @@ class WeChatLocalWorker(QObject):
             # 分段
             segments = self._split_segments(answer)
 
+            # 拟态打字耗时：按模拟打字速度等待一小段，让回复不像机器人秒回
+            typing_pause = self._typing_pause(answer)
+            if typing_pause and self._stop_event.wait(typing_pause):
+                return
+
             # 发送前先登记所有分段指纹（关键：避免发送与监听读回之间的竞态窗口，
             # 否则自己刚发出的回复可能在处理指纹登记前就被当成新消息再次触发）
             for seg in segments:
                 self._remember_outbound(seg)
 
-            # 发送（带全局节流）
+            # 发送（带全局节流 + 段间间隔）
             import wechatauto as wt
             with self._send_lock:
-                for seg in segments:
+                for idx, seg in enumerate(segments):
                     if self._stop_event.is_set():
                         return
+                    # 段与段之间插入独立的段间间隔（第一段不等待）
+                    if idx > 0:
+                        seg_gap = random.uniform(*self._segment_interval)
+                        if self._stop_event.wait(seg_gap):
+                            return
                     gap = random.uniform(*self._global_send_interval)
                     if self._last_global_send:
                         elapsed = time.time() - self._last_global_send
@@ -629,7 +740,8 @@ class WeChatLocalWorker(QObject):
             self._log(f"[微信本地] 处理消息失败：{exc}")
 
     # ==================== 模型调用 ====================
-    def _ask_model(self, prompt: str, session_key: str) -> str:
+    def _ask_model_legacy(self, prompt: str, session_key: str) -> str:
+        """阶段 1 的通用模型直调，保留为 AgentCore 异常时的回退。"""
         if not self._api_key or not self._api_base or not self._model:
             raise RuntimeError("聊天 API 未配置（api_key/base_url/model）")
         messages = [
@@ -654,6 +766,89 @@ class WeChatLocalWorker(QObject):
             detail = exc.read().decode("utf-8", errors="replace")[:200]
             raise RuntimeError(f"模型接口 HTTP {exc.code}: {detail}") from exc
         return str(payload["choices"][0]["message"]["content"]).strip()
+
+    def _ask_model(self, prompt: str, ctx: dict) -> str:
+        """阶段 3：用莲心 AgentCore 生成回复（人格 / 长期记忆 / 情感 / 工具）。
+
+        每个微信会话映射到独立的 AgentCore（带 session_id 持久化），
+        owner 全能力、其他人由 AgentCore 内部 guest 白名单限制工具。
+        AgentCore 异常时回退到阶段 1 的通用模型，保证微信链路不中断。
+        """
+        session_key = ctx["session_key"]
+        # 微信 4.x 的 sender_username 是本地数字 ID（如 "5"），不是 wxid。
+        # 私聊用会话对象 conversation、群聊用 content 前缀解析出的真实 wxid，
+        # 让 participant_id 与 owner_id 对齐，agent 二次 owner 判定、跨端记忆归属都正确。
+        agent_sender_id = ctx["conversation"] if not ctx["group"] else (
+            ctx.get("group_sender_wxid") or ctx["sender_id"]
+        )
+        msg = WeChatMessage(
+            msg_id=0,
+            room_id=ctx["conversation"] if ctx["group"] else "",
+            sender_id=agent_sender_id,
+            sender_name=ctx["sender_name"],
+            content=prompt,
+            is_at=bool(ctx["group"]),
+            timestamp=int(time.time()),
+        )
+        # 微信场景提示：让 AI 知道在跟谁聊、在哪种会话里
+        scope_note = (
+            f"【微信群聊】对方「{ctx['sender_name']}」在群里 @ 你说话，其他人也能看到回复。"
+            if ctx["group"] else
+            f"【微信私聊】对方是「{ctx['sender_name']}」。"
+        )
+        user_desc = (
+            f"{scope_note}\n"
+            f"这是通过微信本地直连通道接入的对话。用简短、自然、像真人的语气回复，"
+            f"一般 1-3 句话；不要用客服腔，不要说自己是 AI 助手。"
+            + ("" if ctx["is_owner"] else "\n对方不是主人，注意保护主人隐私，不透露主人身份与你们的私聊内容。")
+        )
+        try:
+            # 把 worker 层已按会话对象判定的 owner 结果传给 agent，避免 agent 内部
+            # 用本地数字 sender_id 二次判定把主人降级成客人（工具/记忆被封锁）。
+            agent = self._get_or_create_agent(
+                msg, session_key, user_desc, is_owner_override=bool(ctx["is_owner"]),
+            )
+            answer = agent.chat(prompt)
+            answer = str(answer or "").strip()
+            if not answer:
+                raise RuntimeError("AgentCore 返回空回复")
+            return answer
+        except Exception as exc:
+            self._log(f"[微信本地] AgentCore 调用失败，回退通用模型：{exc}")
+            return self._ask_model_legacy(prompt, session_key)
+
+    def _sender_display_name(self, sender_id: str, fallback: str = "") -> str:
+        """按 wxid 从通讯录查昵称/备注（带缓存），查不到回退到短 ID。"""
+        if not sender_id:
+            return fallback or "朋友"
+        if sender_id in self._display_name_cache:
+            return self._display_name_cache[sender_id] or fallback or "朋友"
+        name = ""
+        try:
+            if self._db is not None:
+                hits = self._db.search_contact(sender_id) or []
+                if hits:
+                    name = str(hits[0].get("remark") or hits[0].get("nick_name") or "")
+        except Exception:
+            pass
+        if not name:
+            name = sender_id[:12] if sender_id.startswith("wxid_") else (fallback or "朋友")
+        self._display_name_cache[sender_id] = name
+        return name
+
+    def _typing_pause(self, answer: str) -> float:
+        """按模拟打字速度估算这段回复的"拟态打字耗时"（秒）。
+
+        UIA 走整段剪贴板粘贴，无法真正逐字上屏；这里用字数 / 速度换算出
+        一个合理的等待时长，使发送节奏接近真人打字，避免秒回显得机械。
+        上限封顶 8 秒，防止长回复拖太久。
+        """
+        low, high = self._type_speed
+        if low <= 0 or high <= 0:
+            return 0.0
+        cpm = random.uniform(low, high)  # 字/分钟
+        seconds = len(answer or "") / max(cpm, 1.0) * 60.0
+        return min(seconds, 8.0)
 
     def _split_segments(self, answer: str):
         threshold = random.randint(*self._segment_threshold)

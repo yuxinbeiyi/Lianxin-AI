@@ -805,12 +805,18 @@ class WeChatBridgeRuntime:
         with self._lock:
             worker = self._worker
             running = bool(worker and worker.is_running())
+            # 直接查询 worker 的真实连接状态，不依赖跨线程的 Qt 信号 _ready。
+            # 无头 api_server 进程里连接信号可能未投递，导致明明已连上却显示"正在连接"。
+            try:
+                connected = bool(worker and worker.is_connected())
+            except Exception:
+                connected = bool(running and self._ready)
             error = str(getattr(worker, "last_error", "") or "") if worker else ""
-            state = "error" if error and not running else "listening" if running and self._ready else "starting" if running else "stopped"
+            state = "error" if error and not running else "listening" if connected else "starting" if running else "stopped"
             stats = dict(getattr(worker, "stats", {}) or {}) if worker else {}
             return {
                 "running": running,
-                "connected": bool(running and self._ready),
+                "connected": connected,
                 "state": state,
                 "error": error,
                 "transport": "local",

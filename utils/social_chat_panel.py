@@ -11,7 +11,7 @@ from utils.api_config_panel import ApiConfigConflict, ApiConfigError, _load, _lo
 QQ_TIMING = tuple(key for key in config._QQ_TIMING_DEFAULTS if key not in ("profile_version", "segment_interval_min", "segment_interval_max"))
 QQ_BRIDGE = ("voice_reply_enabled", "segmented_reply_enabled", "poke_enabled", "poke_llm", "poke_cooldown_seconds")
 WECHAT_TIMING = tuple(config._WECHAT_TIMING_DEFAULTS)
-WECHAT_BRIDGE = ("auto_start", "listen_port", "owner_id", "voice_reply_enabled")
+WECHAT_BRIDGE = ("auto_start", "owner_id", "voice_reply_enabled", "private_scope", "group_reply_scope", "allowed_senders", "allowed_rooms")
 
 
 def _settings(channel, full):
@@ -56,8 +56,10 @@ def _defaults(channel, current):
             "segmented_reply_enabled": True, "poke_enabled": True, "poke_llm": True,
             "poke_cooldown_seconds": 30}}
     return {"timing": copy.deepcopy(config._WECHAT_TIMING_DEFAULTS), "bridge": {
-        "auto_start": False, "listen_port": current["bridge"]["listen_port"],
-        "owner_id": current["bridge"]["owner_id"], "voice_reply_enabled": True}}
+        "auto_start": False,
+        "owner_id": current["bridge"]["owner_id"], "voice_reply_enabled": False,
+        "private_scope": "whitelist", "group_reply_scope": "all_groups",
+        "allowed_senders": [], "allowed_rooms": []}}
 
 
 def state(channel, bridge):
@@ -106,12 +108,26 @@ def _validate(channel, incoming, current):
         for key in ("limit_enabled", "block_links"):
             result["timing"][key] = _bool(timing[key], key)
         result["bridge"]["auto_start"] = _bool(bridge["auto_start"], "auto_start")
-        result["bridge"]["listen_port"] = _number(bridge["listen_port"], "listen_port", 1024, 65535, True)
         result["bridge"]["voice_reply_enabled"] = _bool(bridge["voice_reply_enabled"], "voice_reply_enabled")
         owner = bridge["owner_id"]
         if not isinstance(owner, str) or len(owner) > 256 or "\n" in owner or "\r" in owner:
             raise ApiConfigError("主人微信 ID 格式无效")
         result["bridge"]["owner_id"] = owner.strip()
+        private_scope = bridge["private_scope"]
+        if private_scope not in ("all", "whitelist"):
+            raise ApiConfigError("私聊范围格式无效")
+        result["bridge"]["private_scope"] = private_scope
+        group_scope = bridge["group_reply_scope"]
+        if group_scope not in ("all_groups", "selected"):
+            raise ApiConfigError("群聊范围格式无效")
+        result["bridge"]["group_reply_scope"] = group_scope
+        for list_key in ("allowed_senders", "allowed_rooms"):
+            items = bridge[list_key]
+            if not isinstance(items, list) or len(items) > 200 or any(
+                not isinstance(x, str) or len(x) > 256 or "\n" in x or "\r" in x for x in items
+            ):
+                raise ApiConfigError(f"{list_key} 格式无效")
+            result["bridge"][list_key] = [x.strip() for x in items if x.strip()]
         pairs = (("think_delay_min", "think_delay_max"), ("type_speed_min", "type_speed_max"),
                  ("segment_threshold_min", "segment_threshold_max"), ("segment_interval_min", "segment_interval_max"),
                  ("global_send_interval_min", "global_send_interval_max"))

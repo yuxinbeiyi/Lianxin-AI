@@ -1428,7 +1428,7 @@ def build_extraction_prompt(recent_conversation: str) -> str:
 growth_candidates 每项必须有 field、proposed_value、evidence_quote（逐字用户原话）、source_message_ids（直接支持的用户消息编号）、scope、scene。
 默认只提出 scope=shared、scene=all 的共同成长；没有消息当时的模式与场景证据时，不猜测专属范围。
 允许的 field/proposed_value 只有 response_length: compact/detailed，response_structure: conclusion_first，interaction_tone: fewer_emojis，teasing_level: gentler，support_style: listen_first。
-scope 默认为 shared（同一个莲心的通用习惯）；明确限定当前表达模式时为 persona。scene 默认为 all，明确限定界面时可用 main_chat/qq_chat/proactive/tree_hole/study_room/time_capsule/bilibili_comment。
+scope 默认为 shared（同一个莲心的通用习惯）；明确限定当前表达模式时为 persona。scene 默认为 all，明确限定界面时可用 main_chat/qq_chat/wechat_chat/proactive/tree_hole/study_room/time_capsule/bilibili_comment。
 候选只是建议，不能声称已采纳；原始经历可以记录为事实，但不要在 memories 中重复写一条永久执行命令。
 
 ## 输出格式（JSON，契约版本 memory_extraction_v2）

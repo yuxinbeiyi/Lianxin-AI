@@ -674,7 +674,7 @@ def save_wechat_timing_config(timing: dict):
 
 # ── 微信桥接配置 ─────────────────────────────────────────
 _WECHAT_BRIDGE_DEFAULTS = {
-    "auto_start": False, "listen_port": 8088,
+    "auto_start": False,
     "owner_id": "", "allowed_senders": [], "allowed_rooms": [],
     "voice_reply_enabled": True,
     # 本地直连通道（阶段 1+）：私聊范围与群聊范围

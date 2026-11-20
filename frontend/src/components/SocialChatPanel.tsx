@@ -6,7 +6,8 @@ import "../styles/global-settings.css";
 import '../styles/social-chat.css';
 
 const labels: Record<string, string> = {
-  auto_start: "莲心启动时自动连接", fast_reply: "极速回复（主人私聊）", listen_port: "Webhook 监听端口", owner_id: "主人微信 ID",
+  auto_start: "莲心启动时自动连接", fast_reply: "极速回复（主人私聊）", owner_id: "主人微信 ID（wxid）",
+  private_scope: "私聊范围", group_reply_scope: "群聊范围", allowed_senders: "私聊白名单（wxid，逗号分隔）", allowed_rooms: "指定群聊（群 ID，逗号分隔）",
   think_delay_min: "思考延迟 · 最短", think_delay_max: "思考延迟 · 最长", type_speed_min: "模拟打字速度 · 最慢", type_speed_max: "模拟打字速度 · 最快",
   min_reply_interval: "最短回复间隔", segment_threshold_min: "分段字数阈值 · 最少", segment_threshold_max: "分段字数阈值 · 最多",
   segment_interval_min: "段间间隔 · 最短", segment_interval_max: "段间间隔 · 最长", global_send_interval_min: "全局发送间隔 · 最短", global_send_interval_max: "全局发送间隔 · 最长",
@@ -25,11 +26,11 @@ const ranges: Record<string, [number, number, number]> = {
   min_reply_interval: [0, 60, .5], segment_threshold_min: [20, 500, 10], segment_threshold_max: [20, 500, 10],
   segment_interval_min: [1, 60, .5], segment_interval_max: [1, 60, .5], global_send_interval_min: [0, 120, .5], global_send_interval_max: [0, 120, .5],
   daily_limit_owner: [5, 500, 1], daily_limit_other: [1, 999, 1], per_group_daily_limit: [5, 200, 1], cross_session_context_limit: [0, 50, 1],
-  poke_cooldown_seconds: [0, 600, 1], listen_port: [1024, 65535, 1],
+  poke_cooldown_seconds: [0, 600, 1],
 };
 const groups: Record<SocialChatChannel, Array<[string, string]>> = {
   qq: [["bridge", "桥接与即时控制"], ["timing", "回复节奏"], ["limits", "发送限制"], ["interaction", "互动与语音"]],
-  wechat: [["bridge", "桥接设置"], ["timing", "回复节奏"], ["segments", "分段发送"], ["limits", "风控与跨端记忆"], ["voice", "语音回复"]],
+  wechat: [["bridge", "连接与会话范围"], ["timing", "回复节奏"], ["segments", "分段发送"], ["limits", "风控与跨端记忆"]],
 };
 const fields: Record<SocialChatChannel, Record<string, Array<["timing" | "bridge", string]>>> = {
   qq: {
@@ -39,11 +40,10 @@ const fields: Record<SocialChatChannel, Record<string, Array<["timing" | "bridge
     interaction: ["voice_reply_enabled", "segmented_reply_enabled", "poke_enabled", "poke_llm", "poke_cooldown_seconds"].map(key => ["bridge", key]),
   },
   wechat: {
-    bridge: [["bridge", "auto_start"], ["bridge", "listen_port"], ["bridge", "owner_id"]],
+    bridge: [["bridge", "auto_start"], ["bridge", "owner_id"], ["bridge", "private_scope"], ["bridge", "allowed_senders"], ["bridge", "group_reply_scope"], ["bridge", "allowed_rooms"], ["bridge", "voice_reply_enabled"]],
     timing: ["think_delay_min", "think_delay_max", "type_speed_min", "type_speed_max", "min_reply_interval"].map(key => ["timing", key]),
     segments: ["segment_threshold_min", "segment_threshold_max", "segment_interval_min", "segment_interval_max"].map(key => ["timing", key]),
     limits: ["global_send_interval_min", "global_send_interval_max", "daily_limit_owner", "limit_enabled", "daily_limit_other", "per_group_daily_limit", "block_links", "cross_session_context_limit"].map(key => ["timing", key]),
-    voice: [["bridge", "voice_reply_enabled"]],
   },
 };
 
@@ -107,7 +107,7 @@ export function SocialChatPanel({ channel, onClose }: { channel: SocialChatChann
     catch (cause) { setError(message(cause)); setNotice("操作未完成；请核对状态后重试"); }
     finally { busyRef.current = false; setBusy(false); }
   };
-  const patch = (section: "timing" | "bridge", key: string, value: string | number | boolean) => {
+  const patch = (section: "timing" | "bridge", key: string, value: string | number | boolean | string[]) => {
     setDraft(current => current ? { ...current, [section]: { ...current[section], [key]: value } } : current);
   };
   const immediate = (key: string, value: boolean) => void run(async () => {
@@ -169,7 +169,35 @@ export function SocialChatPanel({ channel, onClose }: { channel: SocialChatChann
       const onChange = channel === "qq" && (key === "auto_start" || key === "fast_reply")
         ? (next: boolean) => immediate(key, next)
         : (next: boolean) => patch(section, key, next);
-      return <Toggle key={key} label={labels[key] || key} checked={key === "fast_reply" ? Boolean(status?.fastReplyEnabled) : value} disabled={busy} onChange={onChange} />;
+      // 语音回复：底层不支持，明确禁用并提示
+      const unsupported = channel === "wechat" && key === "voice_reply_enabled";
+      return <div key={key}>
+        <Toggle label={labels[key] || key} checked={unsupported ? false : (key === "fast_reply" ? Boolean(status?.fastReplyEnabled) : value)} disabled={busy || unsupported} onChange={onChange} />
+        {unsupported && <small className="social-chat-muted">当前本地微信通道仅支持文本消息，语音回复暂未支持。</small>}
+      </div>;
+    }
+    // 枚举下拉：私聊范围 / 群聊范围
+    if (key === "private_scope" || key === "group_reply_scope") {
+      const options = key === "private_scope"
+        ? [["whitelist", "仅白名单（推荐）"], ["all", "所有人（成本/隐私风险）"]]
+        : [["all_groups", "所有群"], ["selected", "仅指定群"]];
+      const risk = key === "private_scope" && String(value) === "all";
+      return <div key={key}>
+        <label className="global-settings-field"><span>{labels[key] || key}</span><span className="social-chat-input-wrap">
+          <select aria-label={labels[key] || key} value={String(value ?? "")} disabled={busy} onChange={event => patch(section, key, event.target.value)}>
+            {options.map(([opt, text]) => <option key={opt} value={opt}>{text}</option>)}
+          </select>
+        </span></label>
+        {risk && <small className="social-chat-warn">任何人私聊小号都会消耗 API，且陌生人也能使唤莲心，请谨慎。</small>}
+      </div>;
+    }
+    // 数组字段：逗号分隔文本 ↔ 字符串数组
+    if (Array.isArray(value)) {
+      const gated = (key === "allowed_senders" && draft?.bridge.private_scope !== "whitelist")
+        || (key === "allowed_rooms" && draft?.bridge.group_reply_scope !== "selected");
+      return <label key={key} className="global-settings-field"><span>{labels[key] || key}</span><span className="social-chat-input-wrap">
+        <input aria-label={labels[key] || key} type="text" maxLength={4000} disabled={busy || gated} value={(value as string[]).join(", ")} placeholder={gated ? "当前范围未启用此项" : "多个用英文逗号分隔"} onChange={event => patch(section, key, event.target.value.split(",").map(x => x.trim()).filter(Boolean))} />
+      </span></label>;
     }
     const range = key === "min_reply_interval"
       ? channel === "qq" ? [0, 30, .5] : [.5, 60, .5]

@@ -165,8 +165,8 @@ docx_backup/"skills/�㷨����/"
 "skills/ǰ�����/" 
 "skills/MCP������/"
 莲心改进建议.md
-Lab/HandsDetector/����ʶ��.md
-Lab/HandsDetector/����ʶ��.md
+Lab/HandsDetector/����ʶ��.md
+Lab/HandsDetector/����ʶ��.md
 
 # VisionLab local models, data and documentation
 /VisionLab/models/
@@ -192,3 +192,7 @@ startup_log.txt
 # 本机专用：run.bat 使用的 Python 解释器路径（每台机器不同，不提交）
 run.python.txt
 /doc决策模型有关/
+
+# 微信本地直连通道的运行时数据（含数据库解密密钥/聊天缓存，严禁提交）
+.wechat-local/
+wechatauto_logs/

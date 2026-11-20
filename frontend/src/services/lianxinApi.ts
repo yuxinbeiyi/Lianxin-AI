@@ -398,7 +398,7 @@ export type BilibiliInteractionState = {
   records?: Array<{ bvid: string; rpid: string; status: string; diagnostic: string }>;
 };
 export type SocialChatChannel = "qq" | "wechat";
-export type SocialChatValue = string | number | boolean;
+export type SocialChatValue = string | number | boolean | string[];
 export type SocialChatSettings = { timing: Record<string, SocialChatValue>; bridge: Record<string, SocialChatValue> };
 export type SocialChatStatus = { running: boolean; connected: boolean; state: string; url?: string; error?: string; disconnectReason?: string; fastReplyEnabled?: boolean; listenPort?: number; transport?: string; stats?: { listening_groups?: number; listening_private?: number; messages_seen?: number; replies_sent?: number; errors?: number } };
 export type SocialChatState = { channel: SocialChatChannel; settings: SocialChatSettings; defaults: SocialChatSettings; revision: string; status: SocialChatStatus };
