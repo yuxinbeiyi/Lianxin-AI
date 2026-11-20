@@ -259,6 +259,8 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
         self._min_reply_interval = float(timing.get("min_reply_interval", 1))
         self._segment_threshold = (int(timing.get("segment_threshold_min", 200)), int(timing.get("segment_threshold_max", 400)))
         self._segment_interval = (float(timing.get("segment_interval_min", 3)), float(timing.get("segment_interval_max", 8)))
+        # 一次回复最多拆成几条消息：防止模型输出十几行时刷屏，超出部分合并到最后一条
+        self._segment_max_count = max(1, int(timing.get("segment_max_count", 5)))
         self._global_send_interval = (float(timing.get("global_send_interval_min", 1)), float(timing.get("global_send_interval_max", 2)))
         # 模拟打字速度（字/分钟）：UIA 整段粘贴无法真逐字上屏，用它在发送前
         # 追加一段与回复长度成正比的"拟态打字耗时"，让节奏更接近真人。
@@ -690,8 +692,10 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
             # 分段
             segments = self._split_segments(answer)
 
-            # 拟态打字耗时：按模拟打字速度等待一小段，让回复不像机器人秒回
-            typing_pause = self._typing_pause(answer)
+            # 拟态打字耗时：按模拟打字速度等待一小段，让回复不像机器人秒回。
+            # 多段时只按「第一条消息」的长度等待 —— 真人也是先打完第一段才发，
+            # 后续段落由段间间隔（segment_interval）承担拟态节奏。
+            typing_pause = self._typing_pause(segments[0] if segments else answer)
             if typing_pause and self._stop_event.wait(typing_pause):
                 return
 
@@ -851,15 +855,66 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
         return min(seconds, 8.0)
 
     def _split_segments(self, answer: str):
-        threshold = random.randint(*self._segment_threshold)
-        if len(answer) <= threshold:
+        """把回复切成多条消息，优先按模型输出里的换行分段（模拟真人连发几条）。
+
+        规则：
+        1) 按换行把回复拆成段落，每个非空段落作为一条独立消息发出；
+        2) 单段仍然过长（超过阈值）时，再按长度二次切分；
+        3) 段数上限 `segment_max_count`，超出时把尾部合并，避免一次刷屏；
+        4) 单行且不超阈值 —— 原样一条发出（老行为不变）。
+        """
+        text = (answer or "").strip()
+        if not text:
             return [answer]
+
+        threshold = random.randint(*getattr(self, "_segment_threshold", (200, 400)))
+        max_count = max(1, int(getattr(self, "_segment_max_count", 5) or 5))
+
+        # 1) 按换行拆段（空行忽略，不产生空消息）
+        parts = [ln.strip() for ln in text.splitlines()]
+        parts = [ln for ln in parts if ln]
+        if not parts:
+            return [text]
+
+        # 单行内容：走原来的按长度切分
+        if len(parts) == 1:
+            return self._split_by_length(parts[0], threshold)
+
+        # 2) 段落过长时二次按长度切
+        expanded = []
+        for part in parts:
+            if len(part) > threshold:
+                expanded.extend(self._split_by_length(part, threshold))
+            else:
+                expanded.append(part)
+
+        # 3) 段数上限：多出来的合并进最后一条
+        if len(expanded) > max_count:
+            head = expanded[: max_count - 1]
+            tail = "\n".join(expanded[max_count - 1:])
+            expanded = head + [tail]
+
+        return expanded or [text]
+
+    @staticmethod
+    def _split_by_length(text: str, threshold: int):
+        """把单段长文本切成多条：优先按中文标点断句，实在无标点才硬切。"""
+        if len(text) <= threshold:
+            return [text]
+
+        # 按句末标点断开（保留标点）。中文回复通常没有空格，不能靠空白切。
+        chunks = [c for c in re.split(r"(?<=[。！？!?；;\n~～])", text) if c]
+        if len(chunks) <= 1:
+            # 整段没有任何可断句的标点：只能按长度硬切，保证不丢字
+            return [text[i:i + threshold] for i in range(0, len(text), threshold)]
+
         segments, current = [], ""
-        for token in re.split(r"(\s+)", answer):
-            if len(current) + len(token) > threshold and current.strip():
+        for chunk in chunks:
+            if current and len(current) + len(chunk) > threshold:
                 segments.append(current.strip())
-                current = ""
-            current += token
+                current = chunk
+            else:
+                current += chunk
         if current.strip():
             segments.append(current.strip())
-        return segments or [answer]
+        return segments or [text]
