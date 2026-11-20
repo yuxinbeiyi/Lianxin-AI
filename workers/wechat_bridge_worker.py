@@ -374,13 +374,14 @@ class WeChatBridgeWorker(QObject):
                 return jsonify({"status": "error", "message": str(e)}), 500
 
             from werkzeug.serving import make_server
-            server = make_server("0.0.0.0", self._listen_port, app, threaded=True)
+            listen_host = get_wechat_bridge_config().get("listen_host", "127.0.0.1")
+            server = make_server(listen_host, self._listen_port, app, threaded=True)
             with self._lock:
                 if not self._running:
                     server.server_close()
                     return
                 self._server = server
-            self._log(f"[微信桥接] Flask 服务器已启动，监听 0.0.0.0:{self._listen_port}/webhook")
+            self._log(f"[微信桥接] Flask 服务器已启动，监听 {listen_host}:{self._listen_port}/webhook")
             self.connection_changed.emit(True)
             server.serve_forever()
 

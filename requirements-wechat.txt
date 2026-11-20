@@ -1,0 +1,24 @@
+# WeChatAlive 直连微信通道（vendored wechatauto）所需依赖
+# 安装到莲心 conda 环境：conda activate lianxin && pip install -r requirements-wechat.txt
+#
+# 说明：以下大部分包莲心 requirements.txt 已包含并已安装，此清单用于
+# 独立记录微信通道所需依赖，便于环境迁移与排查。核心文本机器人路径
+# （数据库解密 + UIA + OCR 兜底）实际用到的是前 9 项。
+
+uiautomation>=2.0.18        # UIA 控件树（主发送路径）
+pywin32>=305                # win32gui/api/con 窗口操作
+pyperclip>=1.8.2            # 剪贴板
+Pillow>=9.0.0               # 图像处理/截图
+psutil>=5.9.0               # 进程检测（微信/单实例）
+colorama>=0.4.6             # 日志着色
+cryptography>=41.0.0        # SQLCipher 数据库解密
+winsdk>=1.0.0b10            # Windows OCR 兜底（UIA 失效时用）
+
+# 以下为可选：仅图片/语音/朋友圈/媒体功能需要，纯文本机器人可不安
+imageio-ffmpeg>=0.4.9
+zstandard>=0.19.0
+pyautogui>=0.9.53
+opencv-python>=4.8.0
+
+# 注意：customtkinter 仅 WeChatAlive 旧管理界面需要，合并后使用莲心面板，
+# 无需安装。

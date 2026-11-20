@@ -677,6 +677,10 @@ _WECHAT_BRIDGE_DEFAULTS = {
     "auto_start": False, "listen_port": 8088,
     "owner_id": "", "allowed_senders": [], "allowed_rooms": [],
     "voice_reply_enabled": True,
+    # 本地直连通道（阶段 1+）：私聊范围与群聊范围
+    # private_scope: all=所有联系人私聊都回 / whitelist=仅 owner+白名单
+    "private_scope": "whitelist",
+    "group_reply_scope": "all_groups",  # all_groups / selected
 }
 
 def get_wechat_bridge_config() -> dict:

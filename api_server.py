@@ -807,21 +807,24 @@ class WeChatBridgeRuntime:
             running = bool(worker and worker.is_running())
             error = str(getattr(worker, "last_error", "") or "") if worker else ""
             state = "error" if error and not running else "listening" if running and self._ready else "starting" if running else "stopped"
-            try:
-                from config import get_wechat_bridge_config
-                port = int(get_wechat_bridge_config().get("listen_port", 8088))
-            except Exception:
-                port = 8088
-            return {"running": running, "connected": bool(running and self._ready), "state": state,
-                    "listenPort": port, "error": error}
+            stats = dict(getattr(worker, "stats", {}) or {}) if worker else {}
+            return {
+                "running": running,
+                "connected": bool(running and self._ready),
+                "state": state,
+                "error": error,
+                "transport": "local",
+                "listenPort": 0,  # 兼容旧前端字段：本地直连通道不再监听端口
+                "stats": stats,
+            }
 
     def start(self) -> dict:
         with self._operation_lock:
             with self._lock:
                 if self._worker and self._worker.is_running():
                     return self.status()
-                from workers.wechat_bridge_worker import WeChatBridgeWorker
-                worker = WeChatBridgeWorker()
+                from workers.wechat_local_worker import WeChatLocalWorker
+                worker = WeChatLocalWorker()
                 worker.connection_changed.connect(self._on_connection_changed)
                 self._worker = worker
                 self._ready = False
@@ -843,13 +846,7 @@ class WeChatBridgeRuntime:
             with self._lock:
                 worker = self._worker
             if worker and worker.is_running():
-                previous_port = int(getattr(worker, "_listen_port", 8088))
                 worker.reload_config()
-                if int(getattr(worker, "_listen_port", previous_port)) != previous_port:
-                    with self._lock:
-                        self._ready = False
-                    worker.stop_bridge()
-                    worker.start_bridge()
         return self.status()
 
 class LianxinBridge:
