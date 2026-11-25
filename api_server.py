@@ -5244,13 +5244,49 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"error": "pet asset not found"}, 404)
         self._send_file(target, "image/png")
 
-    def _live2d_page(self):
-        from utils.live2d_assets import PLAYER_DIR, load_runtime_config
+    def _live2d_mesh_page(self):
+        from utils.live2d_assets import PLAYER_DIR, load_mesh_config
 
         try:
-            files = load_runtime_config()
-        except FileNotFoundError as exc:
+            mesh = load_mesh_config()
+        except (FileNotFoundError, ValueError) as exc:
             return self._send({"error": str(exc)}, 503)
+        try:
+            template = (PLAYER_DIR / "mesh" / "index.html").read_text(encoding="utf-8")
+        except OSError as exc:
+            return self._send({"error": f"MeshAvatar 播放器页面缺失：{exc}"}, 500)
+
+        avatar_dir = mesh["avatar_dir"]
+        prefix = "/api/live2d/mesh/avatar/"
+
+        def rel(path):
+            return prefix + path.relative_to(avatar_dir).as_posix()
+
+        document = template
+        document = document.replace("__MESH_APP__", "/api/live2d/mesh/app.js")
+        document = document.replace("__MESH_RUNTIME__", rel(mesh["runtime"]))
+        document = document.replace("__MESH_RIG__", json.dumps(rel(mesh["rig"]), ensure_ascii=True))
+        document = document.replace("__MESH_WORKSPACE__", json.dumps(rel(mesh["workspace"]), ensure_ascii=True))
+        document = document.replace("__MESH_ASSETS__", json.dumps(prefix + mesh["assets_rel"], ensure_ascii=True))
+        body = document.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _live2d_page(self):
+        from utils.live2d_assets import PLAYER_DIR, load_player_config, load_runtime_config
+
+        try:
+            config = load_player_config()
+            files = load_runtime_config()
+        except (FileNotFoundError, ValueError) as exc:
+            return self._send({"error": str(exc)}, 503)
+        if config["player"] == "mesh":
+            return self._live2d_mesh_page()
         try:
             template = (PLAYER_DIR / "index.html").read_text(encoding="utf-8")
         except OSError as exc:
@@ -5286,6 +5322,48 @@ class Handler(BaseHTTPRequestHandler):
         if target is None or not target.is_file():
             return self._send({"error": "Live2D asset not found"}, 404)
         self._send_file(target, "text/javascript; charset=utf-8")
+
+    def _live2d_mesh_asset(self, name: str):
+        from utils.live2d_assets import PLAYER_DIR
+
+        target = PLAYER_DIR / "mesh" / name
+        if name != "app.js" or not target.is_file():
+            return self._send({"error": "Live2D mesh asset not found"}, 404)
+        self._send_file(target, "text/javascript; charset=utf-8")
+
+    def _live2d_mesh_avatar_asset(self, rel: str):
+        from utils.live2d_assets import mesh_asset_root
+
+        try:
+            root = mesh_asset_root()
+        except (FileNotFoundError, ValueError) as exc:
+            return self._send({"error": str(exc)}, 503)
+        target = (root / unquote(str(rel or ""))).resolve()
+        if root not in target.parents or not target.is_file():
+            return self._send({"error": "Live2D mesh avatar asset not found"}, 404)
+        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        suffix = target.suffix.lower()
+        if suffix == ".json":
+            content_type = "application/json"
+        elif suffix == ".js":
+            content_type = "text/javascript; charset=utf-8"
+        elif suffix == ".wav":
+            content_type = "audio/wav"
+        self._send_file(target, content_type)
+
+    def _live2d_mesh_diag(self):
+        """播放器自检上报：写入 logs/debug.log，便于在真实窗口里定位渲染/交互问题。"""
+        from urllib.parse import parse_qs, urlparse
+
+        query = parse_qs(urlparse(getattr(self, "path", "") or "").query)
+        payload = (query.get("data") or [""])[0][:2000]
+        try:
+            from utils import bridge_log
+
+            bridge_log.log("Live2D-Mesh", payload or "(empty)", console=False)
+        except Exception:
+            pass
+        self._send({"ok": True})
 
     def _live2d_model_asset(self, rel: str):
         from utils.live2d_assets import load_runtime_config, model_root
@@ -5778,6 +5856,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._live2d_asset(path.rsplit("/", 1)[-1])
             if path.startswith("/api/live2d/model/"):
                 return self._live2d_model_asset(path[len("/api/live2d/model/"):])
+            if path == "/api/live2d/mesh/app.js":
+                return self._live2d_mesh_asset("app.js")
+            if path == "/api/live2d/mesh/diag":
+                return self._live2d_mesh_diag()
+            if path.startswith("/api/live2d/mesh/avatar/"):
+                return self._live2d_mesh_avatar_asset(path[len("/api/live2d/mesh/avatar/"):])
             if path == "/api/memory-panel/state":
                 return self._send(bridge.memory_panel_state())
             if path == "/api/memory-panel/facts":

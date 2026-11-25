@@ -12,7 +12,14 @@ import "../styles/pet.css";
 type Layout = { width: number; height: number };
 type PetStatePayload = { kind?: "thinking" | "speaking" | "emotion" | "base"; state?: string; active?: boolean };
 type PlayerMessage = Record<string, unknown> & { source?: string; type?: string };
-type MaskMessage = { width: number; height: number; values: number[] };
+type MaskMessage = { width: number; height: number; values: number[]; css?: [number, number] };
+type MaskBox = { x0: number; y0: number; x1: number; y1: number };
+
+/** 播放器画布按 CSS 像素布局，光标是物理像素，换算必须用 devicePixelRatio。 */
+function windowDevicePixelRatio(): number {
+  const dpr = globalThis.devicePixelRatio;
+  return typeof dpr === "number" && dpr > 0 ? dpr : 1;
+}
 
 const REACTIONS: Array<[string, string]> = [
   ["点头", "nod"], ["摇头", "shake"], ["摸摸头", "headpat"], ["微笑", "smile"],
@@ -26,7 +33,11 @@ export function PetLive2DWindow() {
   const scaleFactorRef = useRef(1);
   const originRef = useRef<{ x: number; y: number } | null>(null);
   const maskRef = useRef<AlphaMask | null>(null);
+  const maskBoxRef = useRef<MaskBox | null>(null);
+  const maskCssRef = useRef<{ w: number; h: number } | null>(null);
   const ignoreRef = useRef(false);
+  const metricsRef = useRef(0);
+  const diagAtRef = useRef(0);
   const draggingRef = useRef(false);
   const pressRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const lastInteractionRef = useRef(0);
@@ -106,6 +117,8 @@ export function PetLive2DWindow() {
     const next: Layout = { width, height };
     layoutRef.current = next;
     maskRef.current = null;
+    maskBoxRef.current = null;
+    maskCssRef.current = null;
     if (!positionedRef.current) {
       await window.setSize(new LogicalSize(width, height)).catch(() => undefined);
       if (area) {
@@ -125,7 +138,9 @@ export function PetLive2DWindow() {
       )).catch(() => undefined);
     }
     void emitMoved();
-  }, [emitMoved]);
+    // 尺寸变化后立刻要一帧新 mask，否则在 mask 到达前窗口会短暂判为“全透明”。
+    sendToPlayer({ type: "mask-now" });
+  }, [emitMoved, sendToPlayer]);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -165,19 +180,31 @@ export function PetLive2DWindow() {
       }
       if (data.type === "mask-reset") {
         maskRef.current = null;
+        maskBoxRef.current = null;
         return;
       }
       if (data.type === "mask") {
         const payload = data as PlayerMessage & MaskMessage;
         const next = gridMask(Number(payload.width) || 0, Number(payload.height) || 0, Array.isArray(payload.values) ? payload.values : []);
-        const previous = maskRef.current;
-        if (previous && previous.width === next.width && previous.height === next.height) {
-          for (let index = 0; index < previous.data.length; index += 1) {
-            previous.data[index] = previous.data[index] || next.data[index];
-          }
-        } else {
-          maskRef.current = next;
+        // 只用最新一帧：此前的 OR 累积会让 mask 越滚越大，掩盖真实轮廓。
+        maskRef.current = next;
+        if (Array.isArray(payload.css) && payload.css.length === 2) {
+          const cw = Number(payload.css[0]) || 0;
+          const ch = Number(payload.css[1]) || 0;
+          if (cw > 0 && ch > 0) maskCssRef.current = { w: cw, h: ch };
         }
+        let x0 = next.width, y0 = next.height, x1 = -1, y1 = -1;
+        for (let y = 0; y < next.height; y += 1) {
+          for (let x = 0; x < next.width; x += 1) {
+            if (!next.data[y * next.width + x]) continue;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+          }
+        }
+        maskBoxRef.current = x1 < 0 ? null : { x0, y0, x1, y1 };
+        return;
       }
     };
     window.addEventListener("message", handleMessage);
@@ -260,10 +287,36 @@ export function PetLive2DWindow() {
     if (!ready) return;
     let disposed = false;
     const window = windowRef.current;
+    const applyIgnore = async (ignore: boolean) => {
+      if (ignore === ignoreRef.current) return;
+      ignoreRef.current = ignore;
+      await window.setIgnoreCursorEvents(ignore).catch(() => { ignoreRef.current = !ignore; });
+    };
+    // 「物理像素 / CSS 像素」的实测比例：窗口 outerSize 是物理像素，innerWidth 是 CSS 像素。
+    // 直接用它换算，避免 dpr 与实际缩放不一致导致命中点整体偏移。
+    const measure = async () => {
+      try {
+        const size = await window.outerSize();
+        const innerW = globalThis.innerWidth || 0;
+        if (innerW > 0 && size.width > 0) {
+          const per = size.width / innerW;
+          if (per > 0.2 && per < 8) metricsRef.current = per;
+        }
+      } catch {
+        // 保持上一次的换算比例。
+      }
+    };
+    void measure();
+    const metricsTimer = setInterval(() => void measure(), 2000);
     const tick = async () => {
       if (disposed) return;
       const mask = maskRef.current;
-      if (!mask) return;
+      // 没有 mask 时必须保持可交互：以前在这里直接 return，会把上一次的
+      // ignore=true 永久留在窗口上，表现为整块无法点击、拖拽、缩放。
+      if (!mask) {
+        await applyIgnore(false);
+        return;
+      }
       try {
         const cursor = await cursorPosition();
         let origin = originRef.current;
@@ -272,14 +325,30 @@ export function PetLive2DWindow() {
           origin = { x: position.x, y: position.y };
           originRef.current = origin;
         }
-        const x = (cursor.x - origin.x) / scaleFactorRef.current;
-        const y = (cursor.y - origin.y) / scaleFactorRef.current;
-        const { width, height } = layoutRef.current;
-        const inside = hitTestMask(mask, (x / Math.max(1, width)) * mask.width, (y / Math.max(1, height)) * mask.height, 2);
-        const ignore = !inside;
-        if (ignore !== ignoreRef.current) {
-          ignoreRef.current = ignore;
-          await window.setIgnoreCursorEvents(ignore).catch(() => { ignoreRef.current = !ignore; });
+        const per = metricsRef.current || windowDevicePixelRatio();
+        const css = maskCssRef.current ?? { w: layoutRef.current.width, h: layoutRef.current.height };
+        const x = (cursor.x - origin.x) / per;
+        const y = (cursor.y - origin.y) / per;
+        const gridX = (x / Math.max(1, css.w)) * mask.width;
+        const gridY = (y / Math.max(1, css.h)) * mask.height;
+        const box = maskBoxRef.current;
+        const inBox = Boolean(box) && gridX >= box!.x0 - 3 && gridX <= box!.x1 + 3
+          && gridY >= box!.y0 - 3 && gridY <= box!.y1 + 3;
+        // 角色轮廓 ±3 格内都算可交互，保证边缘也能抓住；其余区域才穿透到桌面。
+        const inside = inBox || hitTestMask(mask, gridX, gridY, 2);
+        await applyIgnore(!inside);
+
+        const now = Date.now();
+        if (now - diagAtRef.current > 10000) {
+          diagAtRef.current = now;
+          const payload = {
+            plane: "pet-host-mask", per, dpr: windowDevicePixelRatio(), scale: scaleFactorRef.current,
+            css: [css.w, css.h], origin: [origin.x, origin.y], cursor: [cursor.x, cursor.y],
+            grid: [Math.round(gridX), Math.round(gridY)], inside, ignore: ignoreRef.current,
+            box, mask: [mask.width, mask.height],
+          };
+          void fetch(`${API_ROOT}/live2d/mesh/diag?data=${encodeURIComponent(JSON.stringify(payload))}`, { cache: "no-store" })
+            .catch(() => undefined);
         }
       } catch {
         if (ignoreRef.current) {
@@ -289,7 +358,7 @@ export function PetLive2DWindow() {
       }
     };
     const timer = setInterval(() => void tick(), 50);
-    return () => { disposed = true; clearInterval(timer); };
+    return () => { disposed = true; clearInterval(timer); clearInterval(metricsTimer); };
   }, [ready]);
 
   useEffect(() => {
