@@ -9,7 +9,7 @@ import { PET_LABELS } from "../utils/petWindows";
 import "../styles/pet.css";
 
 type ChatMessage = { id?: number; role?: string; content?: string; timestamp?: string };
-type PetStatePayload = { kind: "thinking" | "speaking" | "emotion" | "base"; state?: string; active?: boolean };
+type PetStatePayload = { kind: "thinking" | "speaking" | "emotion" | "base"; state?: string; emotion?: string; active?: boolean };
 type PetMovedPayload = { label?: string; x: number; y: number; width: number; height: number };
 
 const DEFAULT_VALUES: PetSettingsValues = {
@@ -75,7 +75,7 @@ export function PetChatWindow() {
 
   const behaviorState = async (payload: { event: "thinking" | "speaking" | "emotion" | "expression"; text?: string; emotion?: string }) => {
     try {
-      return (await lianxinApi.petBehavior(payload)).state;
+      return await lianxinApi.petBehavior(payload);
     } catch {
       return undefined;
     }
@@ -110,8 +110,8 @@ export function PetChatWindow() {
     startTypewriter(content);
     showStatus(options.speak ? "正在回复" : "收到新消息", options.speak);
     setStatusActive(options.speak);
-    const emotion = await behaviorState({ event: "emotion", text: content });
-    if (emotion) emitState({ kind: "emotion", state: emotion });
+    const behavior = await behaviorState({ event: "emotion", text: content });
+    if (behavior?.state) emitState({ kind: "emotion", state: behavior.state, emotion: behavior.emotion });
     void emit("pet-preview", { text: content }).catch(() => undefined);
     if (options.speak) void lianxinApi.speak(content).catch(() => undefined);
     if (settingsRef.current.autoShowDialog) void windowRef.current.show().catch(() => undefined);
@@ -180,7 +180,7 @@ export function PetChatWindow() {
     pendingReplyRef.current = null;
     showStatus("莲心正在思考", true);
     setStatusActive(true);
-    emitState({ kind: "thinking", active: true, state: await behaviorState({ event: "thinking" }) });
+    emitState({ kind: "thinking", active: true, state: (await behaviorState({ event: "thinking" }))?.state });
     try {
       const result = await lianxinApi.petChat(text);
       const content = String(result?.message?.content || "").trim();
@@ -239,7 +239,7 @@ export function PetChatWindow() {
       }
       if (state.busy !== thinkingRef.current && !sendingRef.current) {
         thinkingRef.current = state.busy;
-        emitState({ kind: "thinking", active: state.busy, state: state.busy ? await behaviorState({ event: "thinking" }) : undefined });
+        emitState({ kind: "thinking", active: state.busy, state: state.busy ? (await behaviorState({ event: "thinking" }))?.state : undefined });
       }
     } catch {
       // 后端暂不可用时保留当前气泡状态，下一轮重试。
@@ -257,7 +257,7 @@ export function PetChatWindow() {
       if (speaking) {
         showStatus("正在回复", true);
         setStatusActive(true);
-        emitState({ kind: "speaking", active: true, state: await behaviorState({ event: "speaking" }) });
+        emitState({ kind: "speaking", active: true, state: (await behaviorState({ event: "speaking" }))?.state });
       } else {
         emitState({ kind: "speaking", active: false });
         if (!sendingRef.current) {
@@ -280,8 +280,8 @@ export function PetChatWindow() {
       petEventCursorRef.current = result.latest;
       for (const event of result.items) {
         if (event.type === "expression" && event.emotion) {
-          const state = await behaviorState({ event: "expression", emotion: event.emotion });
-          if (state) emitState({ kind: "base", state });
+          const behavior = await behaviorState({ event: "expression", emotion: event.emotion });
+          if (behavior?.state) emitState({ kind: "base", state: behavior.state, emotion: behavior.emotion || event.emotion });
         }
       }
     } catch {

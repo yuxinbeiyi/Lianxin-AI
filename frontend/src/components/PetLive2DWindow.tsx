@@ -10,7 +10,7 @@ import { PET_LABELS } from "../utils/petWindows";
 import "../styles/pet.css";
 
 type Layout = { width: number; height: number };
-type PetStatePayload = { kind?: "thinking" | "speaking" | "emotion" | "base"; state?: string; active?: boolean };
+type PetStatePayload = { kind?: "thinking" | "speaking" | "emotion" | "base"; state?: string; emotion?: string; active?: boolean };
 type PlayerMessage = Record<string, unknown> & { source?: string; type?: string };
 type MaskMessage = { width: number; height: number; values: number[]; css?: [number, number] };
 type MaskBox = { x0: number; y0: number; x1: number; y1: number };
@@ -25,6 +25,13 @@ const REACTIONS: Array<[string, string]> = [
   ["点头", "nod"], ["摇头", "shake"], ["摸摸头", "headpat"], ["微笑", "smile"],
   ["难过", "sad"], ["生气", "angry"], ["惊讶", "surprised"], ["恢复自然", "normal"],
 ];
+
+// 聊天窗把情绪名称和动作状态一起发来；表情只做映射，不再走 pet/behavior 二次解释。
+const EMOTION_REACTIONS: Record<string, string> = {
+  开心: "smile", 生气: "angry", 伤心: "sad", 惊讶: "surprised",
+  疑惑: "halfLidded", 害羞: "shy", 撒娇: "shy", 疲惫: "halfLidded", 默认: "normal",
+};
+const STATE_REACTIONS: Record<string, string> = { happy: "smile", think: "halfLidded", sleep: "halfLidded" };
 
 export function PetLive2DWindow() {
   const windowRef = useRef(getCurrentWindow());
@@ -383,12 +390,18 @@ export function PetLive2DWindow() {
           sendToPlayer({ type: "thinking", active: false });
         }
         updateTalking();
+      } else if (payload.kind === "emotion" || payload.kind === "base") {
+        const name = (payload.emotion && EMOTION_REACTIONS[payload.emotion])
+          || (payload.state && STATE_REACTIONS[payload.state]);
+        if (name) sendToPlayer({ type: "react", name, priority: 1 });
       }
     }));
     add(listen<{ text?: string }>("pet-preview", (event) => {
       const text = String(event.payload?.text || "").trim();
-      if (!text || speakingRef.current) return;
-      sendToPlayer({ type: "react", name: "nod" });
+      if (!text) return;
+      sendToPlayer({ type: "speech", text });
+      if (speakingRef.current) return;
+      sendToPlayer({ type: "react", name: "nod", priority: 1 });
       startPreview(Math.max(1500, Math.min(14000, text.length * 60)));
     }));
     add(listen("pet-exit", () => { void windowRef.current.destroy(); }));
@@ -406,8 +419,8 @@ export function PetLive2DWindow() {
     return () => { clearTimeout(previewTimerRef.current ?? undefined); sendToPlayer({ type: "dispose" }); };
   }, [sendToPlayer]);
 
-  const reaction = (name: string) => {
-    sendToPlayer({ type: "react", name });
+  const reaction = (name: string, priority = 2) => {
+    sendToPlayer({ type: "react", name, priority });
   };
 
   const showMenu = async () => {
@@ -426,7 +439,7 @@ export function PetLive2DWindow() {
       await MenuItem.new({ text: "向右移动", action: () => setWalk(1) }),
       await MenuItem.new({ text: "停止移动", action: () => setWalk(0) }),
       await PredefinedMenuItem.new({ item: "Separator" }),
-      await MenuItem.new({ text: "试播说话动作", action: () => { sendToPlayer({ type: "react", name: "nod" }); startPreview(12000); } }),
+      await MenuItem.new({ text: "试播说话动作", action: () => { sendToPlayer({ type: "react", name: "nod", priority: 2 }); startPreview(12000); } }),
       await MenuItem.new({ text: "停止试播", action: () => { previewUntilRef.current = 0; updateTalking(); } }),
       await MenuItem.new({ text: "隐藏/显示对话窗口", action: () => { void emit("pet-toggle-chat"); } }),
       await MenuItem.new({ text: "退出 Live2D 模式", action: () => { void emit("pet-exit"); void windowRef.current.destroy(); } }),

@@ -41,6 +41,10 @@
   let expressionUntil = 0;
   let lastAppliedExpression = null;
   let lastAction = -Infinity;
+  let motionBusyUntil = 0;
+  let motionPriority = 0;
+  let speechSchedule = null;
+  let speechStartedAt = 0;
   let raf = 0;
   let lastFrame = performance.now();
   let lastInteraction = 0;
@@ -68,8 +72,10 @@
     shy: "shy", jito: "halfLidded", halfLidded: "halfLidded", wink: "wink",
   };
   const actionMap = { nod: "nod", shake: "no", headpat: "nod", tap: "nod", think: "think" };
+  // 用户动作可打断自动动作，回复预览不打断正在播放的用户动作。
+  const motionMs = { nod: 1700, no: 1900, think: 3600 };
 
-  function react(name) {
+  function react(name, priority) {
     if (!ready || disposed) return false;
     const key = String(name || "").toLowerCase();
     const now = performance.now();
@@ -81,7 +87,11 @@
       return true;
     }
     if (!actionMap[key] || now - lastAction < 800) return false;
+    const level = Number(priority) || 1;
+    if (now < motionBusyUntil && level < motionPriority) return false;
     lastAction = now;
+    motionBusyUntil = now + (motionMs[actionMap[key]] || 2000);
+    motionPriority = level;
     if (key === "headpat" || key === "tap") {
       expression = key === "headpat" ? "smile" : "surprise";
       expressionUntil = now + 2600;
@@ -105,10 +115,42 @@
     if (thinking) lastInteraction = performance.now();
   }
 
+  // TTS 在 Python 侧整段播放，没有可读的实时电平；用回复文本估算音节包络，
+  // 再交给运行时的 setVoiceLevel 生成嘴型（现有 speakKana 只支持假名）。
+  const SPEECH_PAUSE = /[，。！？、；：,.!?;:…]/;
+  function setSpeech(text) {
+    const source = String(text || "").trim();
+    const parts = [];
+    let at = 0;
+    for (const ch of Array.from(source)) {
+      if (SPEECH_PAUSE.test(ch)) { at += 0.32; continue; }
+      if (/\s/.test(ch)) { at += 0.08; continue; }
+      parts.push({ at: at, dur: 0.16 + Math.random() * 0.1, amp: 0.45 + Math.random() * 0.45 });
+      at += 0.19;
+    }
+    speechSchedule = parts.length ? parts : null;
+    speechStartedAt = performance.now();
+  }
+
+  function speechLevel(now) {
+    if (!speechSchedule) return 0.25 + 0.2 * Math.sin((now - speechStartedAt) / 90);
+    const duration = speechSchedule[speechSchedule.length - 1].at + 0.5;
+    const t = ((now - speechStartedAt) / 1000) % duration;
+    let level = 0;
+    for (let i = 0; i < speechSchedule.length; i += 1) {
+      const part = speechSchedule[i];
+      if (t < part.at) break;
+      if (t < part.at + part.dur) level = part.amp * Math.sin(((t - part.at) / part.dur) * Math.PI);
+    }
+    return level;
+  }
+
   function setState(nextState, isVisible) {
+    const wasTalking = state === "talking";
     state = nextState === "talking" ? "talking" : "idle";
     visible = Boolean(isVisible);
     lastInteraction = performance.now();
+    if (state === "talking" && !wasTalking) speechStartedAt = performance.now();
     if (!ready || disposed || !avatar) return;
     if (typeof avatar.setSpeaking === "function") avatar.setSpeaking(state === "talking");
     if (!visible) {
@@ -183,6 +225,7 @@
     react: react,
     setTracking: setTracking,
     setThinking: setThinking,
+    setSpeech: setSpeech,
     setState: setState,
     // 宿主缩放窗口后会立刻索取一帧 mask，避免"尺寸已变、mask 还是旧的"空窗期。
     maskNow: function () { startMaskSampling(true); },
@@ -198,7 +241,8 @@
       const api = window.lianxinLive2D;
       if (!api) return;
       try {
-        if (data.type === "react") api.react(String(data.name || ""));
+        if (data.type === "react") api.react(String(data.name || ""), Number(data.priority) || 1);
+        else if (data.type === "speech") api.setSpeech(String(data.text || ""));
         else if (data.type === "tracking") api.setTracking(Number(data.x) || 0, Number(data.y) || 0);
         else if (data.type === "thinking") api.setThinking(Boolean(data.active));
         else if (data.type === "state") api.setState(String(data.state || "idle"), Boolean(data.visible));
@@ -253,6 +297,10 @@
       } else if (overrideApplied) {
         avatar.setParameters({});
         overrideApplied = false;
+      }
+
+      if (typeof avatar.setVoiceLevel === "function") {
+        avatar.setVoiceLevel(state === "talking" ? speechLevel(now) : 0);
       }
 
       // 单步推进：fps = 1/dt 时 round(dt * fps) === 1，恰好一次 tick / 一次绘制。
@@ -386,6 +434,11 @@
 
     if (typeof avatar.setAutoIdle === "function") avatar.setAutoIdle(true);
     if (typeof avatar.setAutoMotion === "function") avatar.setAutoMotion(true);
+    if (typeof avatar.play === "function") {
+      avatar.play("greet");
+      motionBusyUntil = performance.now() + 2600;
+      motionPriority = 0;
+    }
     if (typeof avatar.setSpeaking === "function") avatar.setSpeaking(state === "talking");
 
     window.addEventListener("resize", onResize);
