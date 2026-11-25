@@ -10,7 +10,7 @@ import { PET_LABELS } from "../utils/petWindows";
 import "../styles/pet.css";
 
 type Layout = { width: number; height: number };
-type PetStatePayload = { kind?: "thinking" | "speaking" | "emotion" | "base"; state?: string; emotion?: string; active?: boolean };
+type PetStatePayload = { kind?: "thinking" | "speaking" | "streaming" | "emotion" | "base"; state?: string; emotion?: string; active?: boolean };
 type PlayerMessage = Record<string, unknown> & { source?: string; type?: string };
 type MaskMessage = { width: number; height: number; values: number[]; css?: [number, number] };
 type MaskBox = { x0: number; y0: number; x1: number; y1: number };
@@ -50,6 +50,7 @@ export function PetLive2DWindow() {
   const lastInteractionRef = useRef(0);
   const readyRef = useRef(false);
   const speakingRef = useRef(false);
+  const streamingRef = useRef(false);
   const thinkingRef = useRef(false);
   const talkingRef = useRef(false);
   const visibleRef = useRef(true);
@@ -83,7 +84,7 @@ export function PetLive2DWindow() {
   }, []);
 
   const updateTalking = useCallback(() => {
-    const talking = speakingRef.current || Date.now() < previewUntilRef.current;
+    const talking = speakingRef.current || streamingRef.current || Date.now() < previewUntilRef.current;
     if (talking === talkingRef.current) return;
     talkingRef.current = talking;
     sendToPlayer({ type: "state", state: talking ? "talking" : "idle", visible: visibleRef.current });
@@ -390,6 +391,16 @@ export function PetLive2DWindow() {
           sendToPlayer({ type: "thinking", active: false });
         }
         updateTalking();
+      } else if (payload.kind === "streaming") {
+        streamingRef.current = Boolean(payload.active);
+        if (!streamingRef.current) {
+          previewUntilRef.current = 0;
+          if (previewTimerRef.current) {
+            clearTimeout(previewTimerRef.current);
+            previewTimerRef.current = null;
+          }
+        }
+        updateTalking();
       } else if (payload.kind === "emotion" || payload.kind === "base") {
         const name = (payload.emotion && EMOTION_REACTIONS[payload.emotion])
           || (payload.state && STATE_REACTIONS[payload.state]);
@@ -402,7 +413,7 @@ export function PetLive2DWindow() {
       sendToPlayer({ type: "speech", text });
       if (speakingRef.current) return;
       sendToPlayer({ type: "react", name: "nod", priority: 1 });
-      startPreview(Math.max(1500, Math.min(14000, text.length * 60)));
+      if (!streamingRef.current) startPreview(Math.max(1500, Math.min(14000, text.length * 60)));
     }));
     add(listen("pet-exit", () => { void windowRef.current.destroy(); }));
     add(listen<{ visible?: boolean }>("pet-set-visible", (event) => {
@@ -474,6 +485,18 @@ export function PetLive2DWindow() {
 
   useEffect(() => () => { if (walkTimerRef.current) clearInterval(walkTimerRef.current); }, []);
 
+  const isBlushClick = (x: number, y: number) => {
+    const mask = maskRef.current;
+    const css = maskCssRef.current;
+    const box = maskBoxRef.current;
+    if (!mask || !css || !box) return false;
+    const gx = (x / css.w) * mask.width;
+    const gy = (y / css.h) * mask.height;
+    const rx = (gx - box.x0) / Math.max(1, box.x1 - box.x0);
+    const ry = (gy - box.y0) / Math.max(1, box.y1 - box.y0);
+    return ry >= 0.28 && ry <= 0.62 && Math.abs(rx - 0.47) <= 0.24;
+  };
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button === 0) {
       pressRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
@@ -505,7 +528,8 @@ export function PetLive2DWindow() {
     const distance = Math.hypot(event.clientX - press.x, event.clientY - press.y);
     if (elapsed < 800 && distance <= 4 && Date.now() - lastInteractionRef.current >= 800) {
       lastInteractionRef.current = Date.now();
-      reaction(event.clientY < layoutRef.current.height * 0.38 ? "headpat" : "tap");
+      if (isBlushClick(event.clientX, event.clientY)) reaction("blush");
+      else reaction(event.clientY < layoutRef.current.height * 0.38 ? "headpat" : "tap");
     }
     draggingRef.current = false;
   };

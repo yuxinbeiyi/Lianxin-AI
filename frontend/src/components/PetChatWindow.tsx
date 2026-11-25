@@ -9,7 +9,7 @@ import { PET_LABELS } from "../utils/petWindows";
 import "../styles/pet.css";
 
 type ChatMessage = { id?: number; role?: string; content?: string; timestamp?: string };
-type PetStatePayload = { kind: "thinking" | "speaking" | "emotion" | "base"; state?: string; emotion?: string; active?: boolean };
+type PetStatePayload = { kind: "thinking" | "speaking" | "streaming" | "emotion" | "base"; state?: string; emotion?: string; active?: boolean };
 type PetMovedPayload = { label?: string; x: number; y: number; width: number; height: number };
 
 const DEFAULT_VALUES: PetSettingsValues = {
@@ -89,6 +89,7 @@ export function PetChatWindow() {
   const startTypewriter = useCallback((text: string) => {
     if (typingTimer.current) clearInterval(typingTimer.current);
     setReply("");
+    emitState({ kind: "streaming", active: true });
     let index = 0;
     typingTimer.current = setInterval(() => {
       index += 1;
@@ -97,9 +98,10 @@ export function PetChatWindow() {
       if (index >= text.length && typingTimer.current) {
         clearInterval(typingTimer.current);
         typingTimer.current = null;
+        emitState({ kind: "streaming", active: false });
       }
     }, Math.max(5, typingSpeedRef.current));
-  }, []);
+  }, [emitState]);
 
   const displayReply = useCallback(async (text: string, options: { speak: boolean; self?: boolean }) => {
     const content = String(text || "").trim();

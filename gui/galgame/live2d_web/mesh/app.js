@@ -43,6 +43,8 @@
   let lastAction = -Infinity;
   let motionBusyUntil = 0;
   let motionPriority = 0;
+  let blushUntil = 0;
+  let lastBlush = -1;
   let speechSchedule = null;
   let speechStartedAt = 0;
   let raf = 0;
@@ -81,6 +83,10 @@
     const now = performance.now();
     lastInteraction = now;
 
+    if (key === "blush") {
+      blushUntil = now + 2600;
+      return true;
+    }
     if (expressionMap[key]) {
       expression = expressionMap[key];
       expressionUntil = expression === "neutral" ? 0 : now + 4500;
@@ -197,6 +203,7 @@
       expression: expression,
       appliedExpression: lastAppliedExpression,
       runtimeExpression: expressionState,
+      parameters: avatar && typeof avatar.getParameters === "function" ? avatar.getParameters() : null,
       tracking: Object.assign({}, tracking),
       controls: Object.assign({}, controls),
       time: time,
@@ -287,16 +294,20 @@
       // 只在鼠标确实在附近时才接管 gaze/angle；否则把参数交还给运行时，
       // 让待机呼吸、眨眼与头部微摆继续生效（setParameters 是整体替换语义）。
       const hasTracking = Math.abs(tracking.x) > 0.005 || Math.abs(tracking.y) > 0.005;
+      // 参数覆盖 blush，压掉动作自带的待机脸红；只有点击触发的 blushUntil 才为 1。
+      const blush = now < blushUntil ? 1 : 0;
       if (hasTracking) {
         controls.gazeX = tracking.x * 0.8;
         controls.gazeY = tracking.y * 0.6;
         controls.angleX = tracking.x * 5;
         controls.angleY = tracking.y * 4;
-        avatar.setParameters(controls);
+        avatar.setParameters({ ...controls, blush });
         overrideApplied = true;
-      } else if (overrideApplied) {
-        avatar.setParameters({});
+        lastBlush = blush;
+      } else if (overrideApplied || blush !== lastBlush) {
+        avatar.setParameters({ blush });
         overrideApplied = false;
+        lastBlush = blush;
       }
 
       if (typeof avatar.setVoiceLevel === "function") {
