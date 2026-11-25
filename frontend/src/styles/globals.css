@@ -746,7 +746,6 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   opacity: .55;
-  animation: lx-character-breathe 5.5s ease-in-out infinite;
   pointer-events: none;
 }
 
@@ -768,17 +767,6 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
   box-shadow: 0 0 0 2px rgba(105, 215, 195, .12), 0 0 20px rgba(105, 215, 195, .12);
 }
 
-@keyframes lx-character-breathe {
-  0%, 100% { opacity: .38; }
-  50% { opacity: .82; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .character-stage::before {
-    animation: none;
-    opacity: .55;
-  }
-}
 .exec-plan { list-style: none; margin: 8px 0; padding: 0; max-height: 140px; overflow-y: auto; font-size: 12px; }
 .exec-plan li { display: flex; gap: 8px; padding: 3px 0; color: var(--lx-text-muted); }
 .exec-plan li[data-status="in_progress"], .exec-current { color: var(--lx-accent); }
