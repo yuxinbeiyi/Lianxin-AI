@@ -5,15 +5,15 @@
   let canvas = document.getElementById("stage");
   const errorBox = document.getElementById("error");
 
-  const MASK_FAST_INTERVAL = 400;
-  const MASK_FAST_SAMPLES = 25;
-  const MASK_SLOW_INTERVAL = 1500;
+  const MASK_FAST_INTERVAL = 250;
+  const MASK_FAST_SAMPLES = 6;
+  const MASK_SLOW_INTERVAL = 4000;
 
-  // 帧率上限：待机 30fps、交互/说话 60fps。
+  // 帧率上限：待机 20fps、交互/说话 30fps。15fps 下视线跟随会明显跳格，20 是流畅度下限。
   // mesh-avatar 的 advance(sec, fps) 内部是 round(sec * fps) 次 tick，而每次 tick
   // 都会完整形变并绘制一遍，因此必须让它每帧只 tick 一次（fps = 1/dt）。
-  const IDLE_FPS = 30;
-  const ACTIVE_FPS = 60;
+  const IDLE_FPS = 20;
+  const ACTIVE_FPS = 30;
   const ACTIVE_WINDOW_MS = 4000;
 
   function postToHost(message) {
@@ -49,6 +49,7 @@
   let draws = 0;
   let frameErrors = 0;
   let maskTimer = null;
+  let maskScratch = null;
   let maskDebounce = null;
   let maskOpaque = -1;
   let overrideApplied = false;
@@ -112,9 +113,11 @@
     if (typeof avatar.setSpeaking === "function") avatar.setSpeaking(state === "talking");
     if (!visible) {
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      stopMaskSampling();
     } else if (!raf) {
       lastFrame = performance.now();
       raf = requestAnimationFrame(frame);
+      startMaskSampling(false);
     }
   }
 
@@ -126,6 +129,9 @@
         frames: frames,
         draws: draws,
         fpsTarget: targetFps(performance.now()),
+        elapsed: Math.round(performance.now() / 1000),
+        hidden: document.hidden,
+        visibility: document.visibilityState,
         frameErrors: frameErrors,
         maskOpaque: maskOpaque,
         dpr: window.devicePixelRatio || 1,
@@ -270,9 +276,12 @@
     try {
       const width = 64;
       const height = 96;
-      const scratch = document.createElement("canvas");
-      scratch.width = width;
-      scratch.height = height;
+      if (!maskScratch) {
+        maskScratch = document.createElement("canvas");
+        maskScratch.width = width;
+        maskScratch.height = height;
+      }
+      const scratch = maskScratch;
       const context = scratch.getContext("2d", { willReadFrequently: true });
       if (!context) return;
       context.clearRect(0, 0, width, height);
@@ -301,13 +310,23 @@
 
   // 持续采样：首帧采样经常早于第一次绘制，一次性 5 次采样会留下全零 mask，
   // 导致宿主判定整窗透明、点击穿透，表现为无法点击/拖拽/缩放。
+  function maskSamplingAllowed() {
+    return !disposed && ready && !document.hidden && visible && Boolean(host);
+  }
+
+  function stopMaskSampling() {
+    if (maskTimer) { clearTimeout(maskTimer); maskTimer = null; }
+  }
+
   function startMaskSampling(reset) {
     if (!host || disposed) return;
-    if (maskTimer) { clearTimeout(maskTimer); maskTimer = null; }
+    stopMaskSampling();
     if (reset) postToHost({ type: "mask-reset" });
+    if (!maskSamplingAllowed()) return;
     let count = 0;
     const step = function () {
-      if (disposed) return;
+      maskTimer = null;
+      if (!maskSamplingAllowed()) return;
       sampleMaskOnce();
       count += 1;
       maskTimer = setTimeout(step, count < MASK_FAST_SAMPLES ? MASK_FAST_INTERVAL : MASK_SLOW_INTERVAL);
@@ -330,11 +349,13 @@
   function onVisibility() {
     if (document.hidden) {
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      stopMaskSampling();
       return;
     }
     if (!ready || disposed || !visible || raf) return;
     lastFrame = performance.now();
     raf = requestAnimationFrame(frame);
+    startMaskSampling(false);
   }
 
   try {

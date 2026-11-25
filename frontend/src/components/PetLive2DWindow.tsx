@@ -275,6 +275,7 @@ export function PetLive2DWindow() {
         if (visible !== visibleRef.current) {
           visibleRef.current = visible;
           sendToPlayer({ type: "state", state: talkingRef.current ? "talking" : "idle", visible });
+          void fetch(`${API_ROOT}/live2d/mesh/diag?data=${encodeURIComponent(JSON.stringify({ plane: "pet-visibility", visible, hidden: document.hidden, visibility: document.visibilityState }))}`, { cache: "no-store" }).catch(() => undefined);
         }
       } catch {
         // ignore.
@@ -310,6 +311,7 @@ export function PetLive2DWindow() {
     const metricsTimer = setInterval(() => void measure(), 2000);
     const tick = async () => {
       if (disposed) return;
+      if (!visibleRef.current) return;
       const mask = maskRef.current;
       // 没有 mask 时必须保持可交互：以前在这里直接 return，会把上一次的
       // ignore=true 永久留在窗口上，表现为整块无法点击、拖拽、缩放。
@@ -343,6 +345,7 @@ export function PetLive2DWindow() {
           diagAtRef.current = now;
           const payload = {
             plane: "pet-host-mask", per, dpr: windowDevicePixelRatio(), scale: scaleFactorRef.current,
+            hidden: document.hidden, visibility: document.visibilityState,
             css: [css.w, css.h], origin: [origin.x, origin.y], cursor: [cursor.x, cursor.y],
             grid: [Math.round(gridX), Math.round(gridY)], inside, ignore: ignoreRef.current,
             box, mask: [mask.width, mask.height],

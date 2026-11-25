@@ -58,6 +58,7 @@ async function createPetWindow(
     noRedirectionBitmap: true,
     focus: false,
     resizable,
+    // 停帧由 app.js 按 document.hidden / 窗口 visible 自行处理，不依赖 Chromium 的遮挡节流。
     backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
   });
   return await new Promise<boolean>((resolve) => {
