@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import atexit
 import os
+import psutil
 import re
 import subprocess
 import threading
@@ -89,7 +90,9 @@ def start(config: dict) -> dict:
         env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
         arguments = [str(interpreter), "-u", str(script), "--model", str(directory),
                      "--host", "127.0.0.1", "--port", str(int(config["local_port"])),
-                     "--device", device, "--name", LOCAL_MODEL, "--batch-size", "1"]
+                     "--device", device, "--name", LOCAL_MODEL, "--batch-size", "1",
+                     # 预热只让缓存分配器预留约 1.2GB（本机无 triton/fla，没有 kernel 编译）。
+                     "--no-warmup"]
         _log_path.parent.mkdir(parents=True, exist_ok=True)
         with _log_path.open("ab") as log:
             _generation += 1
@@ -114,7 +117,27 @@ def ensure_ready(config: dict):
         raise RuntimeError("local_" + current["status"])
 
 
-def stop() -> dict:
+def _d3_pids(port: int) -> list[int]:
+    # Also matches a d3_server.py the user started outside Lianxin.
+    pids = []
+    for process in psutil.process_iter():
+        try:
+            argv = [str(item).lower() for item in process.cmdline()]
+        except psutil.Error:
+            continue
+        if not any(item.endswith("d3_server.py") for item in argv):
+            continue
+        if ("--port=%d" % port) in argv:
+            pids.append(process.pid)
+            continue
+        if "--port" in argv:
+            index = argv.index("--port")
+            if argv[index + 1:index + 2] == [str(port)]:
+                pids.append(process.pid)
+    return pids
+
+
+def stop(config: dict | None = None, scan: bool = True) -> dict:
     global _process, _port, _device, _generation, _auto_start_paused
     with _lock:
         _auto_start_paused = True
@@ -126,11 +149,38 @@ def stop() -> dict:
             except subprocess.TimeoutExpired:
                 _process.kill()
                 _process.wait(timeout=2)
+        port = _port
         _process = None
         _port = None
         _device = None
+        if scan:
+            if port is None and config is None:
+                try:
+                    from config import get_decision_config
+                    config = get_decision_config()
+                except Exception:
+                    config = None
+            if port is None and config:
+                port = int(config["local_port"])
+            if port is not None:
+                try:
+                    pids = _d3_pids(int(port))
+                except psutil.Error:
+                    pids = []
+                for pid in pids:
+                    try:
+                        process = psutil.Process(pid)
+                        process.terminate()
+                        process.wait(timeout=5)
+                    except psutil.TimeoutExpired:
+                        try:
+                            process.kill()
+                        except psutil.Error:
+                            pass
+                    except psutil.Error:
+                        continue
         return {"status": "stopped", "ready": False, "managed": False, "auto_start_paused": True,
                 "pid": None, "port": None, "device": None, "modalities": []}
 
 
-atexit.register(stop)
+atexit.register(stop, None, False)

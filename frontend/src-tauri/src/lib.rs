@@ -10,7 +10,7 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 fn shutdown_backend() -> std::io::Result<()> {
     let address: SocketAddr = "127.0.0.1:8766".parse().unwrap();
     let mut connection = TcpStream::connect_timeout(&address, Duration::from_secs(2))?;
-    connection.set_read_timeout(Some(Duration::from_secs(3)))?;
+    connection.set_read_timeout(Some(Duration::from_secs(10)))?;
     connection.set_write_timeout(Some(Duration::from_secs(2)))?;
     connection.write_all(b"POST /api/app/shutdown HTTP/1.1\r\nHost: 127.0.0.1:8766\r\nX-Lianxin-Shutdown: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?;
     let mut response = String::new();
