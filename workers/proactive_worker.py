@@ -147,8 +147,17 @@ class ProactiveWorker(QThread):
                     print(f"[观察-调试] 观察失败: {obs_err}")
                     obs_path, obs_text = None, None
             from brain.observation_quality import normalize_observation
+            raw_obs = obs_text
             obs_text = normalize_observation(obs_text)
             self.observation_text.emit(obs_text or "")
+            if self._observation_mode and not obs_text:
+                # 视觉失败时呈现层本就会丢弃这条观察回复，再调一次 LLM 只是白等。
+                print("[观察-调试] 无有效观察结果，跳过回复生成")
+                if raw_obs:
+                    self.error_occurred.emit(str(raw_obs))
+                else:
+                    self.response_ready.emit("")
+                return
             if obs_path and obs_text:
                 print("[观察-调试] 发射 observation_image 信号")
                 try:
@@ -519,6 +528,11 @@ class ProactiveWorker(QThread):
             return OpenAI(api_key=agnes_cfg["api_key"], base_url=agnes_cfg["base_url"]), agnes_cfg["model"]
         return OpenAI(api_key=cfg["api_key"], base_url=cfg["base_url"]), cfg["model"]
 
+    @staticmethod
+    def _fast_text_options(model) -> dict:
+        """Qwen3 默认开思考链，一句主动消息要几十秒；显式关闭以缩短等待。"""
+        return {"extra_body": {"enable_thinking": False}} if "qwen3" in str(model or "").lower() else {}
+
     def _generate(self, context: str, is_observation: bool = False,
                   is_shoulder_explore: bool = False) -> str:
         """调用 API 生成一条主动消息。
@@ -530,6 +544,8 @@ class ProactiveWorker(QThread):
         4. 最后兜底文案（保留，便于用户感知问题）
         """
         client, model = self._get_client()
+        # 27B 级模型在长观察上下文下常超过 30s；SDK 默认重试会把一次超时放大成数分钟。
+        client = client.with_options(max_retries=0)
 
         if self._memory_cue:
             system = _format_prompt(
@@ -564,28 +580,35 @@ class ProactiveWorker(QThread):
         ]
 
         # ── 第 1 轮：正常生成 ──
-        response = client.chat.completions.create(
-            model=model, max_tokens=768, messages=messages, timeout=30,
-        )
-        message = response.choices[0].message
-        text = self._response_text(message)
-        finish_reason = getattr(response.choices[0], "finish_reason", "")
-        print(
-            f"[主动聊天] 首轮生成完成: len={len(text or '')}, "
-            f"finish_reason={finish_reason or 'unknown'}, observation={is_observation}",
-            flush=True,
-        )
-        if text and not self._has_tool_calls(message):
-            if is_observation and self._looks_incomplete(text, finish_reason):
-                repaired = self._repair_observation_reply(
-                    client, model, text, context
-                )
-                if repaired:
-                    return repaired
-            return text
+        message = None
+        try:
+            response = client.chat.completions.create(
+                model=model, max_tokens=768, messages=messages, timeout=120,
+                **self._fast_text_options(model),
+            )
+        except Exception as exc:
+            # 首轮超时也要继续走精简重试，否则整轮既无回复也无图片。
+            print(f"[主动聊天] 首轮生成失败: {exc}", flush=True)
+        else:
+            message = response.choices[0].message
+            text = self._response_text(message)
+            finish_reason = getattr(response.choices[0], "finish_reason", "")
+            print(
+                f"[主动聊天] 首轮生成完成: len={len(text or '')}, "
+                f"finish_reason={finish_reason or 'unknown'}, observation={is_observation}",
+                flush=True,
+            )
+            if text and not self._has_tool_calls(message):
+                if is_observation and self._looks_incomplete(text, finish_reason):
+                    repaired = self._repair_observation_reply(
+                        client, model, text, context
+                    )
+                    if repaired:
+                        return repaired
+                return text
 
         # ── 第 2 轮：如果模型想调用工具，执行一次真实回环 ──
-        if self._has_tool_calls(message):
+        if message is not None and self._has_tool_calls(message):
             print(f"[主动聊天] 模型返回了 tool_calls，执行单轮回环")
             try:
                 tool_results = self._execute_proactive_tools(message.tool_calls)
@@ -613,7 +636,8 @@ class ProactiveWorker(QThread):
                             "content": tr["content"],
                         })
                     retry = client.chat.completions.create(
-                        model=model, max_tokens=768, messages=messages, timeout=30,
+                        model=model, max_tokens=768, messages=messages, timeout=120,
+                        **self._fast_text_options(model),
                     )
                     text = self._response_text(retry.choices[0].message)
                     if text:
@@ -638,7 +662,8 @@ class ProactiveWorker(QThread):
         ]
         try:
             retry = client.chat.completions.create(
-                model=model, max_tokens=512, messages=fallback_messages, timeout=20,
+                model=model, max_tokens=512, messages=fallback_messages, timeout=60,
+                **self._fast_text_options(model),
             )
             text = self._response_text(retry.choices[0].message)
             if text:
@@ -681,7 +706,8 @@ class ProactiveWorker(QThread):
                     {"role": "system", "content": "你负责修复被截断的中文主动观察回复。"},
                     {"role": "user", "content": repair_prompt},
                 ],
-                timeout=20,
+                timeout=60,
+                **ProactiveWorker._fast_text_options(model),
             )
             repaired = str(
                 getattr(response.choices[0].message, "content", "") or ""

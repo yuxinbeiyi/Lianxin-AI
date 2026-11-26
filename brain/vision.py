@@ -2,10 +2,10 @@
 视觉理解模块：通过 SiliconFlow API 调用视觉大模型理解图片内容。
 
 超时预算（关键）：
-    单次 HTTP 30s × 最多 2 次应用层尝试，且显式关闭 OpenAI SDK 自带重试。
+    单次 HTTP 50s × 最多 2 次应用层尝试，且显式关闭 OpenAI SDK 自带重试。
     SDK 默认 max_retries=2 会把一次超时放大成 3 次；此前本模块 timeout=120
     再叠加 SDK 重试与应用层重试，最坏可达 12 分钟，必然撞上 brain/agent.py 的
-    TOOL_TIMEOUT(120s)，工具结果被丢弃、截图白做。现在最坏约 60s。
+    TOOL_TIMEOUT(120s)，工具结果被丢弃、截图白做。现在最坏约 101.5s。
 """
 
 import base64
@@ -17,7 +17,7 @@ from openai import OpenAI
 
 from config import get_siliconflow_config
 
-VISION_TIMEOUT = 30.0     # 单次请求超时（真实 1920x1080 截图实测约 10s）
+VISION_TIMEOUT = 50.0     # 单次请求超时；SiliconFlow 排队时实测 18~35s，30s 会频繁超时
 VISION_ATTEMPTS = 2       # 应用层尝试次数
 VISION_MAX_RETRIES = 0    # 关闭 SDK 自带重试，避免超时被成倍放大
 

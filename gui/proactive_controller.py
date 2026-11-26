@@ -134,18 +134,19 @@ class ProactivePresentationController:
             self._chat_widget.add_system_tip(f"[观察图片显示失败: {exc}]")
 
     def _take_pending_observation(self):
-        """取出待合并的观察图片；超过 120s 未被合并则作废，避免挂到后续无关回复上。"""
+        """取出待合并的观察图片；超过 360s 未被合并则作废，避免挂到后续无关回复上。"""
         observation = self._pending_observation
         self._pending_observation = None
         if not observation:
             return None
-        if time.monotonic() - self._pending_observation_at > 120.0:
+        if time.monotonic() - self._pending_observation_at > 360.0:
             return None
         return observation
 
     def handle_proactive_response(self, text: str):
         self.clear_observation_tip()
         if not text:
+            self._take_pending_observation()
             return
         text = self._clean_text(text)
         # Empty/placeholder proactive output must never become a user-visible message.
