@@ -5326,10 +5326,18 @@ class Handler(BaseHTTPRequestHandler):
     def _live2d_mesh_asset(self, name: str):
         from utils.live2d_assets import PLAYER_DIR
 
-        target = PLAYER_DIR / "mesh" / name
-        if name != "app.js" or not target.is_file():
+        root = (PLAYER_DIR / "mesh").resolve()
+        target = (root / str(name or "")).resolve()
+        if root not in target.parents or not target.is_file():
             return self._send({"error": "Live2D mesh asset not found"}, 404)
-        self._send_file(target, "text/javascript; charset=utf-8")
+        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if target.suffix.lower() == ".wasm":
+            content_type = "application/wasm"
+        elif target.suffix.lower() == ".js":
+            content_type = "text/javascript; charset=utf-8"
+        # 人脸模型的 wasm/模型只在中键开启时懒加载，允许缓存以免每次重复下载 13MB。
+        cache = "no-store" if name == "app.js" else "public, max-age=86400"
+        self._send_file(target, content_type, cache)
 
     def _live2d_mesh_avatar_asset(self, rel: str):
         from utils.live2d_assets import mesh_asset_root
@@ -5862,6 +5870,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._live2d_mesh_diag()
             if path.startswith("/api/live2d/mesh/avatar/"):
                 return self._live2d_mesh_avatar_asset(path[len("/api/live2d/mesh/avatar/"):])
+            if path.startswith("/api/live2d/mesh/asset/"):
+                return self._live2d_mesh_asset(path[len("/api/live2d/mesh/asset/"):])
             if path == "/api/memory-panel/state":
                 return self._send(bridge.memory_panel_state())
             if path == "/api/memory-panel/facts":

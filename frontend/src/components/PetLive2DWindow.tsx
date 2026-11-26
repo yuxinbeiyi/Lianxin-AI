@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
 import {
@@ -22,7 +23,12 @@ function windowDevicePixelRatio(): number {
 }
 
 const REACTIONS: Array<[string, string]> = [
-  ["点头", "nod"], ["摇头", "shake"], ["摸摸头", "headpat"], ["微笑", "smile"],
+  ["点头", "nod"], ["摇头", "shake"], ["摸摸头", "headpat"], ["歪头", "tilt"],
+  ["轻笑", "giggle"], ["打招呼", "greet"], ["单眼眨（动作）", "winkaction"],
+  ["害羞（动作）", "shyaction"], ["惊讶（动作）", "surpriseaction"],
+  ["左右张望", "lookaround"], ["侧瞥", "glance"], ["轻轻摇晃", "sway"],
+  ["叹气", "sigh"], ["打瞌睡", "doze"],
+  ["微笑", "smile"], ["眨眼表情", "wink"], ["害羞表情", "shy"], ["半眯眼", "halfLidded"],
   ["难过", "sad"], ["生气", "angry"], ["惊讶", "surprised"], ["恢复自然", "normal"],
 ];
 
@@ -30,6 +36,11 @@ const REACTIONS: Array<[string, string]> = [
 const EMOTION_REACTIONS: Record<string, string> = {
   开心: "smile", 生气: "angry", 伤心: "sad", 惊讶: "surprised",
   疑惑: "halfLidded", 害羞: "shy", 撒娇: "shy", 疲惫: "halfLidded", 默认: "normal",
+};
+// 情绪再带一个短动作，避免只有表情在换、身体一直不动。
+const EMOTION_ACTIONS: Record<string, string> = {
+  开心: "giggle", 生气: "shake", 伤心: "sigh", 惊讶: "surpriseaction",
+  害羞: "shyaction", 撒娇: "shyaction", 疲惫: "doze", 疑惑: "lookaround",
 };
 const STATE_REACTIONS: Record<string, string> = { happy: "smile", think: "halfLidded", sleep: "halfLidded" };
 
@@ -55,6 +66,8 @@ export function PetLive2DWindow() {
   const talkingRef = useRef(false);
   const visibleRef = useRef(true);
   const trackingEnabledRef = useRef(true);
+  const faceTrackingRef = useRef(false);
+  const autoRotateRef = useRef(true);
   const previewUntilRef = useRef(0);
   const previewTimerRef = useRef<number | null>(null);
   const lastTrackingRef = useRef({ x: 0, y: 0 });
@@ -76,6 +89,9 @@ export function PetLive2DWindow() {
     document.documentElement.classList.add("pet-host");
     return () => document.documentElement.classList.remove("pet-host");
   }, []);
+
+  // WebView2 默认拒绝 getUserMedia，只给 pet-live2d 窗口放行摄像头。
+  useEffect(() => { void invoke("allow_camera_permission").catch(() => undefined); }, []);
 
   useEffect(() => { trackingEnabledRef.current = trackingEnabled; }, [trackingEnabled]);
 
@@ -180,10 +196,19 @@ export function PetLive2DWindow() {
         if (readyTimerRef.current) { clearTimeout(readyTimerRef.current); readyTimerRef.current = null; }
         sendToPlayer({ type: "state", state: "idle", visible: visibleRef.current });
         sendToPlayer({ type: "thinking", active: thinkingRef.current && !speakingRef.current });
+        sendToPlayer({ type: "auto-rotate", active: autoRotateRef.current });
+        // 页面重载后摄像头已释放，若之前开着就重新打开。
+        if (faceTrackingRef.current) sendToPlayer({ type: "face", active: true });
         return;
       }
       if (data.type === "error") {
         setError(String(data.message || "Live2D 加载失败"));
+        return;
+      }
+      if (data.type === "face-status") {
+        const state = String(data.state || "");
+        if (state === "error") setError(`摄像头面部追踪失败：${String(data.message || "未知原因")}`);
+        if (state === "off" || state === "error") faceTrackingRef.current = false;
         return;
       }
       if (data.type === "mask-reset") {
@@ -411,6 +436,8 @@ export function PetLive2DWindow() {
         const name = (payload.emotion && EMOTION_REACTIONS[payload.emotion])
           || (payload.state && STATE_REACTIONS[payload.state]);
         if (name) sendToPlayer({ type: "react", name, priority: 1 });
+        const action = payload.emotion && EMOTION_ACTIONS[payload.emotion];
+        if (action) sendToPlayer({ type: "react", name: action, priority: 1 });
       }
     }));
     add(listen<{ text?: string }>("pet-preview", (event) => {
@@ -440,17 +467,52 @@ export function PetLive2DWindow() {
     sendToPlayer({ type: "react", name, priority });
   };
 
+  // 摄像头追踪走在 Live2D 页面里（它才能直接拿到 getUserMedia），宿主只管开关。
+  const toggleFaceTracking = useCallback(() => {
+    const next = !faceTrackingRef.current;
+    faceTrackingRef.current = next;
+    sendToPlayer({ type: "face", active: next });
+  }, [sendToPlayer]);
+
+  const toggleAutoRotate = useCallback(() => {
+    const next = !autoRotateRef.current;
+    autoRotateRef.current = next;
+    sendToPlayer({ type: "auto-rotate", active: next });
+  }, [sendToPlayer]);
+
   const showMenu = async () => {
-    const reactionItems = await Promise.all(REACTIONS.map(([label, name]) => MenuItem.new({ text: label, action: () => reaction(name) })));
-    const reactionMenu = await Submenu.new({ text: "互动动作与表情", items: reactionItems });
+    const item = ([label, name]: [string, string]) => MenuItem.new({ text: label, action: () => reaction(name) });
+    const gestureItems = await Promise.all(REACTIONS.slice(0, 9).map(item));
+    const idleItems = await Promise.all(REACTIONS.slice(9, 14).map(item));
+    const expressionItems = await Promise.all(REACTIONS.slice(14).map(item));
+    const reactionMenu = await Submenu.new({
+      text: "互动动作与表情",
+      items: [
+        await Submenu.new({ text: "主动作", items: gestureItems }),
+        await Submenu.new({ text: "待机动作", items: idleItems }),
+        await Submenu.new({ text: "表情", items: expressionItems }),
+      ],
+    });
     const tracking = await CheckMenuItem.new({
       text: "视线跟随鼠标（附近）",
       checked: trackingEnabledRef.current,
       action: () => setTrackingEnabled((value) => !value),
     });
+    const autoRotate = await CheckMenuItem.new({
+      text: "待机动作轮播",
+      checked: autoRotateRef.current,
+      action: () => toggleAutoRotate(),
+    });
+    const face = await CheckMenuItem.new({
+      text: "摄像头直播模式（面部追踪）",
+      checked: faceTrackingRef.current,
+      action: () => toggleFaceTracking(),
+    });
     const items: Array<MenuItem | PredefinedMenuItem | CheckMenuItem | Submenu> = [
       reactionMenu,
       tracking,
+      autoRotate,
+      face,
       await PredefinedMenuItem.new({ item: "Separator" }),
       await MenuItem.new({ text: "向左移动", action: () => setWalk(-1) }),
       await MenuItem.new({ text: "向右移动", action: () => setWalk(1) }),
@@ -563,6 +625,7 @@ export function PetLive2DWindow() {
         className="pet-live2d-frame"
         src={`${API_ROOT}/live2d/html`}
         title="莲心 Live2D"
+        allow="camera"
         onLoad={() => {
           if (readyRef.current) return;
           if (readyTimerRef.current) clearTimeout(readyTimerRef.current);

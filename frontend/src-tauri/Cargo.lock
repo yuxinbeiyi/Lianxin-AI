@@ -1707,6 +1707,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-shell",
+ "webview2-com",
 ]
 
 [[package]]

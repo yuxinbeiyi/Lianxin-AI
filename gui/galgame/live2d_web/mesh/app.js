@@ -43,6 +43,11 @@
   let lastAction = -Infinity;
   let motionBusyUntil = 0;
   let motionPriority = 0;
+  const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh", "doze"];
+  const IDLE_ROTATE_MS = 18000;
+  let autoRotate = true;
+  let idleRotationIndex = 0;
+  let nextAutoRotate = 0;
   let blushUntil = 0;
   let lastBlush = -1;
   let speechSchedule = null;
@@ -73,9 +78,43 @@
     surprised: "surprise", surprise: "surprise",
     shy: "shy", jito: "halfLidded", halfLidded: "halfLidded", wink: "wink",
   };
-  const actionMap = { nod: "nod", shake: "no", headpat: "nod", tap: "nod", think: "think" };
+  // key 一律小写；带 Action 后缀的别名用于把「有同名表情的动作」区分开。
+  // shy / wink 既是表情也是动作，菜单里分别用 shyaction / winkaction 触发动作。
+  const actionMap = {
+    nod: "nod", shake: "no", headpat: "nod", tap: "nod", think: "think",
+    tilt: "tilt", giggle: "giggle", winkaction: "wink", shyaction: "shy",
+    greet: "greet", surpriseaction: "surprise",
+    lookaround: "lookAround", glance: "glance", sway: "sway",
+    sigh: "sigh", doze: "doze",
+  };
   // 用户动作可打断自动动作，回复预览不打断正在播放的用户动作。
-  const motionMs = { nod: 1700, no: 1900, think: 3600 };
+  const motionMs = {
+    nod: 1700, no: 1900, think: 3600, tilt: 2600, giggle: 2200,
+    wink: 2000, shy: 3200, greet: 2600, surprise: 2000,
+    lookAround: 5200, glance: 4600, sway: 7000, sigh: 5600, doze: 7200,
+  };
+  // 动作配一层表情：单张立绘对手部不敏感，眉眼/腮红才是主要观感来源。
+  const actionExpression = {
+    headpat: "smile", tap: "surprise", giggle: "smile", shyaction: "shy",
+    winkaction: "wink", greet: "smile", doze: "halfLidded", sigh: "sad",
+    surpriseaction: "surprise",
+  };
+
+  // 播放动作的统一入口：同时维护冷却、打断优先级和配套表情。
+  function playAction(id, level, now, expressionName) {
+    if (!avatar || typeof avatar.play !== "function") return false;
+    const duration = motionMs[id] || 2000;
+    lastAction = now;
+    lastInteraction = now;
+    motionBusyUntil = now + duration;
+    motionPriority = level;
+    if (expressionName) {
+      expression = expressionName;
+      expressionUntil = now + Math.min(4500, duration + 800);
+    }
+    avatar.play(id);
+    return true;
+  }
 
   function react(name, priority) {
     if (!ready || disposed) return false;
@@ -87,23 +126,20 @@
       blushUntil = now + 2600;
       return true;
     }
+    // 动作先于表情判断：tilt/giggle 等没有同名表情不受影响，
+    // shyaction/winkaction 则用来区分「害羞/眨眼」的动作和表情。
+    if (actionMap[key]) {
+      if (now - lastAction < 800) return false;
+      const level = Number(priority) || 1;
+      if (now < motionBusyUntil && level < motionPriority) return false;
+      return playAction(actionMap[key], level, now, actionExpression[key]);
+    }
     if (expressionMap[key]) {
       expression = expressionMap[key];
       expressionUntil = expression === "neutral" ? 0 : now + 4500;
       return true;
     }
-    if (!actionMap[key] || now - lastAction < 800) return false;
-    const level = Number(priority) || 1;
-    if (now < motionBusyUntil && level < motionPriority) return false;
-    lastAction = now;
-    motionBusyUntil = now + (motionMs[actionMap[key]] || 2000);
-    motionPriority = level;
-    if (key === "headpat" || key === "tap") {
-      expression = key === "headpat" ? "smile" : "surprise";
-      expressionUntil = now + 2600;
-    }
-    if (avatar && typeof avatar.play === "function") avatar.play(actionMap[key]);
-    return true;
+    return false;
   }
 
   function setTracking(x, y) {
@@ -116,9 +152,270 @@
     tracking.y = nextY;
   }
 
+  // ---- 摄像头面部追踪（复用 RuiC-2D 的 MediaPipe FaceLandmarker worker）----
+  // 中键开启时才懒加载 ~13MB 的 wasm/模型；关窗口/隐藏窗口立刻 stop track 释放摄像头。
+  const FACE_ASSET = "/api/live2d/mesh/asset/mediapipe";
+  const FACE_MIRROR = -1; // 与 RuiC-2D 的 mirror 默认一致；若左右反了改成 1
+  const FACE_DEFAULTS = {
+    angleX: 0, angleY: 0, angleZ: 0, bodyAngleX: 0, gazeX: 0, gazeY: 0,
+    eyeLOpen: 1, eyeROpen: 1, mouthOpen: 0, mouthForm: 0, browY: 0,
+  };
+  const face = {
+    mode: "off", worker: null, stream: null, video: null, timer: null,
+    busy: false, weight: 0, seenAt: -1e9, zero: null, recent: [], target: {}, out: {},
+  };
+  const faceFilter = {
+    x: oneEuro(0.5, 0.05), y: oneEuro(0.5, 0.05), z: oneEuro(0.5, 0.05),
+    gx: oneEuro(1.5, 0.5), gy: oneEuro(1.5, 0.5), brow: oneEuro(1, 0.5),
+  };
+
+  // RuiC-2D 用的 One Euro 滤波：压住静止抖动，又不拖慢快速转头。
+  function oneEuro(minCutoff, beta) {
+    let value = null;
+    let speed = 0;
+    return {
+      reset: function () { value = null; speed = 0; },
+      filter: function (input, dt) {
+        if (value === null || !(dt > 0)) { value = input; return value; }
+        const alpha = function (cutoff) {
+          const w = 2 * Math.PI * cutoff * dt;
+          return w / (w + 1);
+        };
+        speed += ((input - value) / dt - speed) * alpha(1);
+        value += (input - value) * alpha(minCutoff + beta * Math.abs(speed));
+        return value;
+      },
+    };
+  }
+
+  function clampNumber(value, low, high) {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.min(high, Math.max(low, number)) : low;
+  }
+
+  function medianOf(rows, key) {
+    const sorted = rows.map(function (row) { return row[key]; }).sort(function (a, b) { return a - b; });
+    return sorted[sorted.length >> 1];
+  }
+
+  function stddevOf(rows, key) {
+    const mean = rows.reduce(function (sum, row) { return sum + row[key]; }, 0) / rows.length;
+    return Math.sqrt(rows.reduce(function (sum, row) { return sum + (row[key] - mean) ** 2; }, 0) / rows.length);
+  }
+
+  function postFaceStatus(state, message) {
+    postToHost({ type: "face-status", state: state, message: message || "" });
+  }
+
+  function faceRead(result, now) {
+    const shapes = result && result.faceBlendshapes && result.faceBlendshapes[0];
+    const categories = shapes && shapes.categories;
+    const matrix = result && result.facialTransformationMatrixes
+      && result.facialTransformationMatrixes[0] && result.facialTransformationMatrixes[0].data;
+    if (!categories || !categories.length || !matrix) return;
+    const score = {};
+    for (const category of categories) score[category.categoryName] = category.score;
+
+    const gap = (now - face.seenAt) / 1000;
+    if (!(gap > 0) || gap > 0.4) {
+      for (const key of Object.keys(faceFilter)) faceFilter[key].reset();
+    }
+    face.seenAt = now;
+    const dt = gap > 0 && gap <= 0.4 ? gap : 0;
+
+    const yaw = Math.atan2(-matrix[2], Math.hypot(matrix[6], matrix[10]));
+    const pitch = Math.atan2(matrix[6], matrix[10]);
+    const roll = Math.atan2(matrix[1], matrix[0]);
+    const raw = {
+      x: FACE_MIRROR * (yaw * 180 / Math.PI) * 1.3,
+      y: -(pitch * 180 / Math.PI) * 1.3 - 4,
+      z: FACE_MIRROR * (roll * 180 / Math.PI),
+      bl: score.eyeBlinkLeft || 0,
+      br: score.eyeBlinkRight || 0,
+    };
+
+    face.recent.push(raw);
+    if (face.recent.length > 30) face.recent.shift();
+    // 静止 20 帧（约 0.7s）自动取零位，让“正对屏幕”对应莲心正脸。
+    if (!face.zero && face.recent.length >= 20) {
+      const sample = face.recent.slice(-20);
+      if (stddevOf(sample, "x") < 1.5 && stddevOf(sample, "y") < 1.5) {
+        face.zero = {
+          x: medianOf(sample, "x"), y: medianOf(sample, "y"), z: medianOf(sample, "z"),
+          bl: clampNumber(medianOf(sample, "bl"), 0, 0.5),
+          br: clampNumber(medianOf(sample, "br"), 0, 0.5),
+        };
+        postFaceStatus("calibrated");
+      }
+    }
+    const zero = face.zero || { x: 0, y: 0, z: 0, bl: 0, br: 0 };
+    const h = faceFilter.x.filter(raw.x, dt) - zero.x;
+
+    const openAmount = function (blink, rest) {
+      const low = clampNumber(rest + 0.06, 0.15, 0.5);
+      const high = Math.max(0.65, low + 0.4);
+      return clampNumber(1 - (blink - low) / (high - low), 0, 1);
+    };
+    const gazeLeft = ((score.eyeLookOutLeft || 0) + (score.eyeLookInRight || 0)) / 2;
+    const gazeRight = ((score.eyeLookInLeft || 0) + (score.eyeLookOutRight || 0)) / 2;
+    const gazeUp = ((score.eyeLookUpLeft || 0) + (score.eyeLookUpRight || 0)) / 2;
+    const gazeDown = ((score.eyeLookDownLeft || 0) + (score.eyeLookDownRight || 0)) / 2;
+    const browUp = (score.browInnerUp || 0) * 0.6
+      + ((score.browOuterUpLeft || 0) + (score.browOuterUpRight || 0)) * 0.2;
+    const browDown = ((score.browDownLeft || 0) + (score.browDownRight || 0)) / 2;
+    const smile = clampNumber(
+      (((score.mouthSmileLeft || 0) + (score.mouthSmileRight || 0)) / 2 - 0.35) * 2.5, 0, 1,
+    );
+
+    face.target = {
+      angleX: clampNumber(h, -30, 30),
+      angleY: clampNumber(faceFilter.y.filter(raw.y, dt) - zero.y, -30, 30),
+      angleZ: clampNumber(zero.z - faceFilter.z.filter(raw.z, dt), -30, 30),
+      bodyAngleX: clampNumber(h * 0.35, -10, 10),
+      gazeX: clampNumber(faceFilter.gx.filter((gazeRight - gazeLeft) * 2.2, dt), -1, 1),
+      gazeY: clampNumber(faceFilter.gy.filter((gazeUp - gazeDown) * 2.2, dt), -1, 1),
+      eyeLOpen: openAmount(score.eyeBlinkRight || 0, zero.br),
+      eyeROpen: openAmount(score.eyeBlinkLeft || 0, zero.bl),
+      mouthOpen: clampNumber(Math.max(((score.jawOpen || 0) - 0.04) * 2.2, 0), 0, 1),
+      mouthForm: -0.8 * smile,
+      browY: clampNumber(faceFilter.brow.filter((browUp - browDown * 0.8) * 2.4, dt), -1, 1),
+    };
+  }
+
+  function startFaceFrames() {
+    if (face.timer) return;
+    face.timer = setInterval(function () {
+      if (face.mode !== "on" || face.busy || document.hidden) return;
+      const video = face.video;
+      if (!video || video.readyState < 2) return;
+      face.busy = true;
+      createImageBitmap(video).then(function (bitmap) {
+        if (!face.worker || face.mode !== "on") { bitmap.close(); face.busy = false; return; }
+        face.worker.postMessage({ type: "frame", frame: bitmap, timestamp: performance.now() }, [bitmap]);
+      }).catch(function () { face.busy = false; });
+    }, 32);
+  }
+
+  function startFaceWorker() {
+    if (face.worker) return;
+    const worker = new Worker(FACE_ASSET + "/tracking-worker.js");
+    face.worker = worker;
+    worker.onmessage = function (event) {
+      const data = event.data || {};
+      if (data.type === "ready") {
+        postFaceStatus("ready", data.delegate);
+        startFaceFrames();
+      } else if (data.type === "result") {
+        faceRead(data.result, performance.now());
+      } else if (data.type === "consumed") {
+        face.busy = false;
+      } else if (data.type === "error") {
+        postFaceStatus("error", "人脸模型推理失败");
+      }
+    };
+    worker.onerror = function (event) {
+      face.busy = false;
+      postFaceStatus("error", String((event && event.message) || "worker 加载失败"));
+    };
+    worker.postMessage({ type: "init" });
+  }
+
+  async function enableFace() {
+    if (face.mode !== "off") return face.mode === "on";
+    face.mode = "starting";
+    postFaceStatus("starting");
+    try {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+        throw new Error("当前窗口不支持摄像头访问");
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 640, height: 480, frameRate: { ideal: 30 }, facingMode: "user" },
+      });
+      // 等授权期间又被关掉时，必须把刚拿到的流立刻释放。
+      if (face.mode !== "starting") {
+        for (const track of stream.getTracks()) track.stop();
+        return false;
+      }
+      face.stream = stream;
+      const video = document.createElement("video");
+      video.muted = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      // 不用 display:none：保留布局才持续解码视频帧。
+      video.style.cssText = "position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0;pointer-events:none";
+      document.body.appendChild(video);
+      face.video = video;
+      await video.play();
+      if (face.mode !== "starting") { disableFace(false); return false; }
+      face.mode = "on";
+      startFaceWorker();
+      postFaceStatus("on");
+      return true;
+    } catch (error) {
+      // 启动失败也要补一条 off，宿主才会把中键开关同步回关。
+      disableFace(true);
+      postFaceStatus("error", String((error && error.message) || error));
+      return false;
+    }
+  }
+
+  function disableFace(notify) {
+    face.mode = "off";
+    face.busy = false;
+    if (face.timer) { clearInterval(face.timer); face.timer = null; }
+    if (face.worker) { face.worker.terminate(); face.worker = null; }
+    if (face.video) { face.video.srcObject = null; face.video.remove(); face.video = null; }
+    // 必须 stop track，否则摄像头指示灯和占用会一直挂着。
+    if (face.stream) {
+      for (const track of face.stream.getTracks()) track.stop();
+      face.stream = null;
+    }
+    face.weight = 0;
+    face.zero = null;
+    face.recent = [];
+    face.seenAt = -1e9;
+    face.target = {};
+    face.out = {};
+    if (notify) postFaceStatus("off");
+  }
+
+  function setFace(active) {
+    if (active) { void enableFace(); return true; }
+    disableFace(true);
+    return false;
+  }
+
+  // 说话时嘴巴交给 TTS（mesh-avatar 的 lipSync 会取 max），这里只负责权重淡入淡出。
+  function updateFaceWeight(now, dt) {
+    if (face.mode === "on" && now - face.seenAt < 400) {
+      face.weight = Math.min(1, face.weight + dt / 0.3);
+    } else {
+      face.weight = Math.max(0, face.weight - dt / 0.5);
+    }
+    if (face.weight > 0.001) {
+      const ease = 1 - Math.exp(-dt * 30);
+      for (const key of Object.keys(face.target)) {
+        const value = face.target[key];
+        face.out[key] = face.out[key] === undefined ? value : face.out[key] + (value - face.out[key]) * ease;
+      }
+    } else if (face.weight === 0) {
+      face.out = {};
+    }
+    return face.weight;
+  }
+
   function setThinking(active) {
     thinking = Boolean(active);
     if (thinking) lastInteraction = performance.now();
+  }
+
+  // 待机动作轮播开关：菜单关掉后仍保留运行时的随机 idle，只是不再按序主动播。
+  function setAutoRotate(active) {
+    autoRotate = Boolean(active);
+    nextAutoRotate = performance.now() + 5000;
+    lastInteraction = performance.now();
+    return autoRotate;
   }
 
   // TTS 在 Python 侧整段播放，没有可读的实时电平；用回复文本估算音节包络，
@@ -153,15 +450,23 @@
 
   function setState(nextState, isVisible) {
     const wasTalking = state === "talking";
+    const now = performance.now();
     state = nextState === "talking" ? "talking" : "idle";
     visible = Boolean(isVisible);
-    lastInteraction = performance.now();
-    if (state === "talking" && !wasTalking) speechStartedAt = performance.now();
+    lastInteraction = now;
+    if (state === "talking" && !wasTalking) {
+      speechStartedAt = now;
+      // 正式开口时补一个短动作；预览消息已经发过 nod，800ms 冷却会自动跳过，避免重复。
+      if (ready && !disposed && avatar && now - lastAction >= 800) {
+        playAction(Math.random() < 0.7 ? "nod" : "giggle", 1, now, null);
+      }
+    }
     if (!ready || disposed || !avatar) return;
     if (typeof avatar.setSpeaking === "function") avatar.setSpeaking(state === "talking");
     if (!visible) {
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       stopMaskSampling();
+      disableFace(true);
     } else if (!raf) {
       lastFrame = performance.now();
       raf = requestAnimationFrame(frame);
@@ -200,6 +505,7 @@
       state: state,
       visible: visible,
       thinking: thinking,
+      autoRotate: autoRotate,
       expression: expression,
       appliedExpression: lastAppliedExpression,
       runtimeExpression: expressionState,
@@ -222,6 +528,7 @@
     if (maskDebounce) { clearTimeout(maskDebounce); maskDebounce = null; }
     if (diagTimer1) { clearTimeout(diagTimer1); diagTimer1 = null; }
     if (diagTimer2) { clearTimeout(diagTimer2); diagTimer2 = null; }
+    disableFace(false);
     window.removeEventListener("resize", onResize);
     document.removeEventListener("visibilitychange", onVisibility);
     if (avatar && typeof avatar.destroy === "function") avatar.destroy();
@@ -234,6 +541,8 @@
     setThinking: setThinking,
     setSpeech: setSpeech,
     setState: setState,
+    setFace: setFace,
+    setAutoRotate: setAutoRotate,
     // 宿主缩放窗口后会立刻索取一帧 mask，避免"尺寸已变、mask 还是旧的"空窗期。
     maskNow: function () { startMaskSampling(true); },
     diagnostics: diagnostics,
@@ -253,6 +562,8 @@
         else if (data.type === "tracking") api.setTracking(Number(data.x) || 0, Number(data.y) || 0);
         else if (data.type === "thinking") api.setThinking(Boolean(data.active));
         else if (data.type === "state") api.setState(String(data.state || "idle"), Boolean(data.visible));
+        else if (data.type === "face") api.setFace(Boolean(data.active));
+        else if (data.type === "auto-rotate") api.setAutoRotate(Boolean(data.active));
         else if (data.type === "mask-now" && typeof api.maskNow === "function") api.maskNow();
         else if (data.type === "dispose") api.dispose();
       } catch (error) {
@@ -264,6 +575,7 @@
   function targetFps(now) {
     const interactive = state === "talking"
       || thinking
+      || face.weight > 0.001
       || Math.abs(tracking.x) > 0.005
       || Math.abs(tracking.y) > 0.005
       || expression !== "neutral"
@@ -291,6 +603,16 @@
         lastAppliedExpression = effective;
       }
 
+      // 平时待机轮播：不依赖运行时的随机 idle，按顺序把「看得见」的动作轮一遍。
+      // 说话、思考、摄像头追踪时跳过，避免和实时参数覆盖或情绪动作打架。
+      if (autoRotate && state !== "talking" && !thinking && face.weight < 0.001
+          && now >= nextAutoRotate && now >= motionBusyUntil && !document.hidden) {
+        const id = IDLE_ROTATION[idleRotationIndex % IDLE_ROTATION.length];
+        idleRotationIndex += 1;
+        playAction(id, 0, now, null);
+        nextAutoRotate = now + IDLE_ROTATE_MS + Math.random() * 4000;
+      }
+
       // 只在鼠标确实在附近时才接管 gaze/angle；否则把参数交还给运行时，
       // 让待机呼吸、眨眼与头部微摆继续生效（setParameters 是整体替换语义）。
       const hasTracking = Math.abs(tracking.x) > 0.005 || Math.abs(tracking.y) > 0.005;
@@ -306,8 +628,19 @@
       const settled = !hasTracking
         && Math.abs(controls.gazeX) < 0.01 && Math.abs(controls.gazeY) < 0.01
         && Math.abs(controls.angleX) < 0.05 && Math.abs(controls.angleY) < 0.05;
-      if (hasTracking || (overrideApplied && !settled)) {
-        avatar.setParameters({ ...controls, blush });
+      // 摄像头追踪优先于鼠标视线；weight 负责淡入淡出，避免开关瞬间抽搐。
+      const faceWeight = updateFaceWeight(now, dt);
+      const faceActive = faceWeight > 0.001;
+      const params = { ...controls, blush };
+      if (faceActive) {
+        const blend = faceWeight * faceWeight * (3 - 2 * faceWeight);
+        for (const key of Object.keys(face.out)) {
+          const base = FACE_DEFAULTS[key] === undefined ? 0 : FACE_DEFAULTS[key];
+          params[key] = base + (face.out[key] - base) * blend;
+        }
+      }
+      if (hasTracking || faceActive || (overrideApplied && !settled)) {
+        avatar.setParameters(params);
         overrideApplied = true;
         lastBlush = blush;
       } else if (overrideApplied || blush !== lastBlush) {
@@ -461,6 +794,7 @@
     window.addEventListener("resize", onResize);
     document.addEventListener("visibilitychange", onVisibility);
     ready = true;
+    nextAutoRotate = performance.now() + 9000;
     lastFrame = performance.now();
     raf = requestAnimationFrame(frame);
     postToHost({ type: "ready" });

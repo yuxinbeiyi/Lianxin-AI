@@ -52,12 +52,64 @@ fn read_image_preview(path: String) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{encoded}"))
 }
 
+#[cfg(windows)]
+#[tauri::command]
+fn allow_camera_permission(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "pet-live2d" {
+        return Ok(());
+    }
+    // WebView2 默认拒绝摄像头授权；只给 Live2D 桌宠窗口放行。
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    };
+    use webview2_com::PermissionRequestedEventHandler;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    window
+        .with_webview(move |webview| {
+            let result = unsafe {
+                webview
+                    .controller()
+                    .CoreWebView2()
+                    .map_err(|error| error.to_string())
+                    .and_then(|core| {
+                        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                            let Some(args) = args else { return Ok(()) };
+                            let mut kind = Default::default();
+                            args.PermissionKind(&mut kind)?;
+                            if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+                                args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                            }
+                            Ok(())
+                        }));
+                        let mut token = 0;
+                        core.add_PermissionRequested(&handler, &mut token)
+                            .map_err(|error| error.to_string())
+                    })
+            };
+            let _ = sender.send(result);
+        })
+        .map_err(|error| error.to_string())?;
+    receiver
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|error| error.to_string())?
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn allow_camera_permission() -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![app_shell_status, read_image_preview])
+        .invoke_handler(tauri::generate_handler![
+            app_shell_status,
+            read_image_preview,
+            allow_camera_permission
+        ])
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
