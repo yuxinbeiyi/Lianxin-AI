@@ -45,6 +45,11 @@
   let motionPriority = 0;
   const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh", "doze"];
   const IDLE_ROTATE_MS = 18000;
+  // 闲置 3 分钟打一次瞌睡。用独立的“用户交互”时间戳，避免自动轮播刷新 lastInteraction
+  // 后永不触发；鼠标移动、点击、说话/思考状态变化才算交互。
+  const IDLE_DOZE_MS = 180000;
+  let lastUserInteraction = 0;
+  let lastIdleDozeAt = 0;
   let autoRotate = true;
   let idleRotationIndex = 0;
   let nextAutoRotate = 0;
@@ -121,17 +126,27 @@
     const key = String(name || "").toLowerCase();
     const now = performance.now();
     lastInteraction = now;
+    lastUserInteraction = now;
 
     if (key === "blush") {
       blushUntil = now + 2600;
       return true;
     }
+    // 大腿之间：半睁眼 + 脸红，时长比普通脸红略长，便于看清。
+    if (key === "halfblush") {
+      blushUntil = now + 3200;
+      expression = "halfLidded";
+      expressionUntil = now + 3200;
+      return true;
+    }
     // 动作先于表情判断：tilt/giggle 等没有同名表情不受影响，
     // shyaction/winkaction 则用来区分「害羞/眨眼」的动作和表情。
     if (actionMap[key]) {
-      if (now - lastAction < 800) return false;
       const level = Number(priority) || 1;
-      if (now < motionBusyUntil && level < motionPriority) return false;
+      // 高优先级（如双击打招呼）可以打断 800ms 冷却，正常点击仍受冷却保护。
+      const force = level >= 3;
+      if (!force && now - lastAction < 800) return false;
+      if (!force && now < motionBusyUntil && level < motionPriority) return false;
       return playAction(actionMap[key], level, now, actionExpression[key]);
     }
     if (expressionMap[key]) {
@@ -147,6 +162,7 @@
     const nextY = Math.max(-1, Math.min(1, Number(y) || 0));
     if (Math.abs(nextX - tracking.x) > 0.005 || Math.abs(nextY - tracking.y) > 0.005) {
       lastInteraction = performance.now();
+      lastUserInteraction = lastInteraction;
     }
     tracking.x = nextX;
     tracking.y = nextY;
@@ -381,6 +397,7 @@
   }
 
   function setFace(active) {
+    lastUserInteraction = performance.now();
     if (active) { void enableFace(); return true; }
     disableFace(true);
     return false;
@@ -407,7 +424,7 @@
 
   function setThinking(active) {
     thinking = Boolean(active);
-    if (thinking) lastInteraction = performance.now();
+    if (thinking) { lastInteraction = performance.now(); lastUserInteraction = lastInteraction; }
   }
 
   // 待机动作轮播开关：菜单关掉后仍保留运行时的随机 idle，只是不再按序主动播。
@@ -415,6 +432,7 @@
     autoRotate = Boolean(active);
     nextAutoRotate = performance.now() + 5000;
     lastInteraction = performance.now();
+    lastUserInteraction = lastInteraction;
     return autoRotate;
   }
 
@@ -454,6 +472,7 @@
     state = nextState === "talking" ? "talking" : "idle";
     visible = Boolean(isVisible);
     lastInteraction = now;
+    lastUserInteraction = now;
     if (state === "talking" && !wasTalking) {
       speechStartedAt = now;
       // 正式开口时补一个短动作；预览消息已经发过 nod，800ms 冷却会自动跳过，避免重复。
@@ -506,6 +525,8 @@
       visible: visible,
       thinking: thinking,
       autoRotate: autoRotate,
+      idleMs: Math.round(performance.now() - lastUserInteraction),
+      idleDozeAt: Math.round(lastIdleDozeAt),
       expression: expression,
       appliedExpression: lastAppliedExpression,
       runtimeExpression: expressionState,
@@ -601,6 +622,18 @@
       if (effective !== lastAppliedExpression && typeof avatar.setExpression === "function") {
         avatar.setExpression(effective);
         lastAppliedExpression = effective;
+      }
+
+      // 闲置 3 分钟打瞌睡：只按“真实交互”计时，自动轮播播动作不算交互。
+      // 说话、思考、摄像头追踪、页面隐藏时跳过，避免打断实时链路。
+      if (state !== "talking" && !thinking && face.weight < 0.001 && !document.hidden
+          && now >= motionBusyUntil
+          && now - lastUserInteraction >= IDLE_DOZE_MS && now - lastIdleDozeAt >= IDLE_DOZE_MS) {
+        lastIdleDozeAt = now;
+        lastUserInteraction = now;
+        playAction("doze", 0, now, "halfLidded");
+        // 让打瞌睡播完，不被紧随其后的自动轮播覆盖。
+        nextAutoRotate = Math.max(nextAutoRotate, now + (motionMs.doze || 7200) + 2000);
       }
 
       // 平时待机轮播：不依赖运行时的随机 idle，按顺序把「看得见」的动作轮一遍。
@@ -794,6 +827,7 @@
     window.addEventListener("resize", onResize);
     document.addEventListener("visibilitychange", onVisibility);
     ready = true;
+    lastUserInteraction = performance.now();
     nextAutoRotate = performance.now() + 9000;
     lastFrame = performance.now();
     raf = requestAnimationFrame(frame);

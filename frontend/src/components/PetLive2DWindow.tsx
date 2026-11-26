@@ -58,6 +58,7 @@ export function PetLive2DWindow() {
   const diagAtRef = useRef(0);
   const draggingRef = useRef(false);
   const pressRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  const lastClickRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const lastInteractionRef = useRef(0);
   const readyRef = useRef(false);
   const speakingRef = useRef(false);
@@ -553,16 +554,51 @@ export function PetLive2DWindow() {
 
   useEffect(() => () => { if (walkTimerRef.current) clearInterval(walkTimerRef.current); }, []);
 
-  const isBlushClick = (x: number, y: number) => {
+  // 把点击位置换算到人物包围盒内的归一化坐标，供多个敏感区域复用。
+  const normalizedHit = (x: number, y: number) => {
     const mask = maskRef.current;
     const css = maskCssRef.current;
     const box = maskBoxRef.current;
-    if (!mask || !css || !box) return false;
+    if (!mask || !css || !box) return null;
     const gx = (x / css.w) * mask.width;
     const gy = (y / css.h) * mask.height;
-    const rx = (gx - box.x0) / Math.max(1, box.x1 - box.x0);
-    const ry = (gy - box.y0) / Math.max(1, box.y1 - box.y0);
-    return ry >= 0.28 && ry <= 0.62 && Math.abs(rx - 0.47) <= 0.24;
+    return {
+      rx: (gx - box.x0) / Math.max(1, box.x1 - box.x0),
+      ry: (gy - box.y0) / Math.max(1, box.y1 - box.y0),
+    };
+  };
+
+  // 源图包围盒约 (100,9)-(901,1535)。下列区域由 rig.json 的五官/耳朵坐标归一化得到。
+  // 眼睛：eyeA (465,359) / eyeB (585,362)，中心 rx≈0.46/0.61、ry≈0.23，各留 ±0.05/±0.03。
+  const isEyeClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.20 && hit.ry <= 0.26
+      && ((hit.rx >= 0.41 && hit.rx <= 0.51) || (hit.rx >= 0.56 && hit.rx <= 0.66));
+  };
+
+  // 嘴巴：mouth (516,425)，中心 rx≈0.52、ry≈0.27。放在眼睛之后判定，避免边缘重叠误判。
+  const isMouthClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.265 && hit.ry <= 0.30 && hit.rx >= 0.47 && hit.rx <= 0.57;
+  };
+
+  // 耳朵：earL (405,361) / earR (645,361)，中心 rx≈0.39/0.69、ry≈0.23。
+  const isEarClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.19 && hit.ry <= 0.27
+      && ((hit.rx >= 0.35 && hit.rx <= 0.43) || (hit.rx >= 0.65 && hit.rx <= 0.73));
+  };
+
+  // 胸腹区域：普通脸红。
+  const isBlushClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.30 && hit.ry <= 0.62 && Math.abs(hit.rx - 0.47) <= 0.24;
+  };
+
+  // 大腿之间：源图包围盒约 (100,9)-(901,1535)，该区域归一化约 rx=0.51、ry=0.72-0.87。
+  const isThighClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.72 && hit.ry <= 0.87 && hit.rx >= 0.43 && hit.rx <= 0.59;
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -594,10 +630,27 @@ export function PetLive2DWindow() {
     }
     const elapsed = Date.now() - press.at;
     const distance = Math.hypot(event.clientX - press.x, event.clientY - press.y);
-    if (elapsed < 800 && distance <= 4 && Date.now() - lastInteractionRef.current >= 800) {
-      lastInteractionRef.current = Date.now();
-      if (isBlushClick(event.clientX, event.clientY)) reaction("blush");
-      else reaction(event.clientY < layoutRef.current.height * 0.38 ? "headpat" : "tap");
+    if (elapsed < 800 && distance <= 4) {
+      const now = Date.now();
+      const prev = lastClickRef.current;
+      // 双击识别放在单击冷却之前：两次点击 ≤350ms 且位移 ≤20px 即视为打招呼。
+      // 高优先级（priority=3）可打断第一次单击刚触发的动作。
+      const isDouble = !!prev && now - prev.at <= 350
+        && Math.hypot(event.clientX - prev.x, event.clientY - prev.y) <= 20;
+      if (isDouble) {
+        lastClickRef.current = null;
+        lastInteractionRef.current = now;
+        reaction("greet", 3);
+      } else if (now - lastInteractionRef.current >= 800) {
+        lastClickRef.current = { x: event.clientX, y: event.clientY, at: now };
+        lastInteractionRef.current = now;
+        if (isThighClick(event.clientX, event.clientY)) reaction("halfblush");
+        else if (isEarClick(event.clientX, event.clientY)) reaction("shyaction");
+        else if (isEyeClick(event.clientX, event.clientY)) reaction("winkaction");
+        else if (isMouthClick(event.clientX, event.clientY)) reaction("surpriseaction");
+        else if (isBlushClick(event.clientX, event.clientY)) reaction("blush");
+        else reaction(event.clientY < layoutRef.current.height * 0.38 ? "headpat" : "tap");
+      }
     }
     draggingRef.current = false;
   };
