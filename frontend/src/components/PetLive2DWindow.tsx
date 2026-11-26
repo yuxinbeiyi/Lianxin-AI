@@ -24,10 +24,10 @@ function windowDevicePixelRatio(): number {
 
 const REACTIONS: Array<[string, string]> = [
   ["点头", "nod"], ["摇头", "shake"], ["摸摸头", "headpat"], ["歪头", "tilt"],
-  ["轻笑", "giggle"], ["打招呼", "greet"], ["单眼眨（动作）", "winkaction"],
+  ["轻笑", "giggle"], ["打招呼", "greet"], ["眨左眼", "winklaction"], ["眨右眼", "winkaction"],
   ["害羞（动作）", "shyaction"], ["惊讶（动作）", "surpriseaction"],
   ["左右张望", "lookaround"], ["侧瞥", "glance"], ["轻轻摇晃", "sway"],
-  ["叹气", "sigh"], ["打瞌睡", "doze"],
+  ["踮脚尖", "tiptoe"], ["叹气", "sigh"], ["打瞌睡", "doze"],
   ["微笑", "smile"], ["眨眼表情", "wink"], ["害羞表情", "shy"], ["半眯眼", "halfLidded"],
   ["难过", "sad"], ["生气", "angry"], ["惊讶", "surprised"], ["恢复自然", "normal"],
 ];
@@ -43,6 +43,10 @@ const EMOTION_ACTIONS: Record<string, string> = {
   害羞: "shyaction", 撒娇: "shyaction", 疲惫: "doze", 疑惑: "lookaround",
 };
 const STATE_REACTIONS: Record<string, string> = { happy: "smile", think: "halfLidded", sleep: "halfLidded" };
+
+// 点击头部（头顶/头发区域）随机触发：歪头 / 摇头 / 微笑 / 单眨眼。
+// 单眨眼再随机左右两只眼睛，与「点具体某只眼睛眨那只」并存。
+const HEAD_TAP_REACTIONS = ["tilt", "shake", "smile", "winklaction", "winkaction"];
 
 export function PetLive2DWindow() {
   const windowRef = useRef(getCurrentWindow());
@@ -296,8 +300,8 @@ export function PetLive2DWindow() {
         const y = (cursor.y - origin.y) / scaleFactorRef.current;
         const { width, height } = layoutRef.current;
         const nearby = x > -420 && x < width + 420 && y > -420 && y < height + 420;
-        const nextX = nearby ? Math.max(-1, Math.min(1, (x - width / 2) / Math.max(1, width * 0.8))) : 0;
-        const nextY = nearby ? Math.max(-1, Math.min(1, (height * 0.28 - y) / Math.max(1, height * 0.65))) : 0;
+        const nextX = nearby ? Math.max(-1, Math.min(1, (x - width / 2) / Math.max(1, width * 0.62))) : 0;
+        const nextY = nearby ? Math.max(-1, Math.min(1, (height * 0.30 - y) / Math.max(1, height * 0.55))) : 0;
         if (Math.abs(nextX - lastTrackingRef.current.x) > 0.005 || Math.abs(nextY - lastTrackingRef.current.y) > 0.005) {
           lastTrackingRef.current = { x: nextX, y: nextY };
           sendToPlayer({ type: "tracking", x: nextX, y: nextY });
@@ -569,11 +573,15 @@ export function PetLive2DWindow() {
   };
 
   // 源图包围盒约 (100,9)-(901,1535)。下列区域由 rig.json 的五官/耳朵坐标归一化得到。
-  // 眼睛：eyeA (465,359) / eyeB (585,362)，中心 rx≈0.46/0.61、ry≈0.23，各留 ±0.05/±0.03。
-  const isEyeClick = (x: number, y: number) => {
+  // 眼睛：eyeA (465,359) 为画面左眼、eyeB (585,362) 为画面右眼，中心 rx≈0.46/0.61、ry≈0.23。
+  // 点哪只眨哪只：左眼用 winklaction（eyeOpen），右眼用 winkaction（eyeOpenL）。
+  const isLeftEyeClick = (x: number, y: number) => {
     const hit = normalizedHit(x, y);
-    return !!hit && hit.ry >= 0.20 && hit.ry <= 0.26
-      && ((hit.rx >= 0.41 && hit.rx <= 0.51) || (hit.rx >= 0.56 && hit.rx <= 0.66));
+    return !!hit && hit.ry >= 0.20 && hit.ry <= 0.26 && hit.rx >= 0.41 && hit.rx <= 0.51;
+  };
+  const isRightEyeClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.20 && hit.ry <= 0.26 && hit.rx >= 0.56 && hit.rx <= 0.66;
   };
 
   // 嘴巴：mouth (516,425)，中心 rx≈0.52、ry≈0.27。放在眼睛之后判定，避免边缘重叠误判。
@@ -644,12 +652,16 @@ export function PetLive2DWindow() {
       } else if (now - lastInteractionRef.current >= 800) {
         lastClickRef.current = { x: event.clientX, y: event.clientY, at: now };
         lastInteractionRef.current = now;
-        if (isThighClick(event.clientX, event.clientY)) reaction("halfblush");
+        if (isThighClick(event.clientX, event.clientY)) reaction("tiptoe");
         else if (isEarClick(event.clientX, event.clientY)) reaction("shyaction");
-        else if (isEyeClick(event.clientX, event.clientY)) reaction("winkaction");
+        else if (isLeftEyeClick(event.clientX, event.clientY)) reaction("winklaction");
+        else if (isRightEyeClick(event.clientX, event.clientY)) reaction("winkaction");
         else if (isMouthClick(event.clientX, event.clientY)) reaction("surpriseaction");
         else if (isBlushClick(event.clientX, event.clientY)) reaction("blush");
-        else reaction(event.clientY < layoutRef.current.height * 0.38 ? "headpat" : "tap");
+        else if (event.clientY < layoutRef.current.height * 0.38) {
+          // 头部（头顶/头发，未命中五官）：随机歪头/摇头/微笑/单眨眼。
+          reaction(HEAD_TAP_REACTIONS[Math.floor(Math.random() * HEAD_TAP_REACTIONS.length)]);
+        } else reaction("tap");
       }
     }
     draggingRef.current = false;

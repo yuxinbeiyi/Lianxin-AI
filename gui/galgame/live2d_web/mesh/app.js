@@ -55,6 +55,12 @@
   let nextAutoRotate = 0;
   let blushUntil = 0;
   let lastBlush = -1;
+  // 踮脚尖：由 setEditorView(panY) 驱动整体上抬/落下，tiptoeUntil 到期后归零。
+  let tiptoeUntil = 0;
+  let tiptoeStart = 0;
+  const TIPTOE_MS = 2600;
+  const TIPTOE_LIFTS = 3;     // 踮三下
+  const TIPTOE_PX = 14;       // 每下上抬像素（画布 CSS 像素）
   let speechSchedule = null;
   let speechStartedAt = 0;
   let raf = 0;
@@ -82,26 +88,28 @@
     sad: "sad", angry: "angry",
     surprised: "surprise", surprise: "surprise",
     shy: "shy", jito: "halfLidded", halfLidded: "halfLidded", wink: "wink",
+    winkl: "winkL",
   };
   // key 一律小写；带 Action 后缀的别名用于把「有同名表情的动作」区分开。
   // shy / wink 既是表情也是动作，菜单里分别用 shyaction / winkaction 触发动作。
+  // 单眨眼分左右：winkaction / winkraction 为画面右眼（eyeOpenL），winklaction 为画面左眼（eyeOpen）。
   const actionMap = {
     nod: "nod", shake: "no", headpat: "nod", tap: "nod", think: "think",
-    tilt: "tilt", giggle: "giggle", winkaction: "wink", shyaction: "shy",
-    greet: "greet", surpriseaction: "surprise",
+    tilt: "tilt", giggle: "giggle", winkaction: "wink", winkraction: "wink", winklaction: "winkL", shyaction: "shy",
+    greet: "greet", surpriseaction: "surprise", tiptoe: "tiptoe",
     lookaround: "lookAround", glance: "glance", sway: "sway",
     sigh: "sigh", doze: "doze",
   };
   // 用户动作可打断自动动作，回复预览不打断正在播放的用户动作。
   const motionMs = {
     nod: 1700, no: 1900, think: 3600, tilt: 2600, giggle: 2200,
-    wink: 2000, shy: 3200, greet: 2600, surprise: 2000,
-    lookAround: 5200, glance: 4600, sway: 7000, sigh: 5600, doze: 7200,
+    wink: 2000, winkL: 2000, shy: 3200, greet: 2600, surprise: 2000, tiptoe: 2600,
+    lookAround: 5200, glance: 4600, sway: 4600, sigh: 5600, doze: 7200,
   };
   // 动作配一层表情：单张立绘对手部不敏感，眉眼/腮红才是主要观感来源。
   const actionExpression = {
     headpat: "smile", tap: "surprise", giggle: "smile", shyaction: "shy",
-    winkaction: "wink", greet: "smile", doze: "halfLidded", sigh: "sad",
+    winkaction: "wink", winkraction: "wink", winklaction: "winkL", greet: "smile", doze: "halfLidded", sigh: "sad",
     surpriseaction: "surprise",
   };
 
@@ -138,6 +146,15 @@
       expression = "halfLidded";
       expressionUntil = now + 3200;
       return true;
+    }
+    // 踮脚尖：启动上抬位移时间窗，动作走常规 actionMap 播放。
+    // 保留原「点击大腿→半睁眼脸红」效果，叠加在踮脚上。
+    if (key === "tiptoe") {
+      tiptoeStart = now;
+      tiptoeUntil = now + TIPTOE_MS;
+      blushUntil = now + TIPTOE_MS;
+      expression = "halfLidded";
+      expressionUntil = now + TIPTOE_MS;
     }
     // 动作先于表情判断：tilt/giggle 等没有同名表情不受影响，
     // shyaction/winkaction 则用来区分「害羞/眨眼」的动作和表情。
@@ -527,6 +544,7 @@
       autoRotate: autoRotate,
       idleMs: Math.round(performance.now() - lastUserInteraction),
       idleDozeAt: Math.round(lastIdleDozeAt),
+      tiptoeMs: Math.max(0, Math.round(tiptoeUntil - performance.now())),
       expression: expression,
       appliedExpression: lastAppliedExpression,
       runtimeExpression: expressionState,
@@ -552,6 +570,7 @@
     disableFace(false);
     window.removeEventListener("resize", onResize);
     document.removeEventListener("visibilitychange", onVisibility);
+    if (avatar && typeof avatar.setEditorView === "function") avatar.setEditorView({ zoom: 1, panX: 0, panY: 0 });
     if (avatar && typeof avatar.destroy === "function") avatar.destroy();
     avatar = null;
   }
@@ -656,8 +675,8 @@
       const ease = 1 - Math.exp(-dt * (hasTracking ? 30 : 15));
       controls.gazeX += (tracking.x * 1.0 - controls.gazeX) * ease;
       controls.gazeY += (tracking.y * 1.0 - controls.gazeY) * ease;
-      controls.angleX += (tracking.x * 24 - controls.angleX) * ease;
-      controls.angleY += (tracking.y * 16 - controls.angleY) * ease;
+      controls.angleX += (tracking.x * 30 - controls.angleX) * ease;
+      controls.angleY += (tracking.y * 22 - controls.angleY) * ease;
       const settled = !hasTracking
         && Math.abs(controls.gazeX) < 0.01 && Math.abs(controls.gazeY) < 0.01
         && Math.abs(controls.angleX) < 0.05 && Math.abs(controls.angleY) < 0.05;
@@ -684,6 +703,21 @@
 
       if (typeof avatar.setVoiceLevel === "function") {
         avatar.setVoiceLevel(state === "talking" ? speechLevel(now) : 0);
+      }
+
+      // 踮脚尖：整体上抬/落下 TIPTOE_LIFTS 次。用 sin 半波做「抬起→落地」，
+      // 位移走渲染器 setEditorView(panY)，mask 从 canvas 采样会自然跟随。
+      if (typeof avatar.setEditorView === "function") {
+        if (now < tiptoeUntil) {
+          const progress = Math.min(1, (now - tiptoeStart) / TIPTOE_MS);
+          const wave = progress * TIPTOE_LIFTS;
+          const phase = wave - Math.floor(wave);
+          const lift = Math.sin(phase * Math.PI) * TIPTOE_PX;
+          avatar.setEditorView({ zoom: 1, panX: 0, panY: -lift });
+        } else if (tiptoeUntil > 0) {
+          avatar.setEditorView({ zoom: 1, panX: 0, panY: 0 });
+          tiptoeUntil = 0;
+        }
       }
 
       // 单步推进：fps = 1/dt 时 round(dt * fps) === 1，恰好一次 tick / 一次绘制。
