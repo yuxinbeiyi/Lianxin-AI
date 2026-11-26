@@ -154,10 +154,17 @@ def _system_first_messages(messages: list[dict]) -> list[dict]:
     Some gateways are sensitive to system messages inserted after the latest
     user message.  Preserve the order of assistant/tool/user messages while
     moving all system instructions to the front of the request.
+
+    SiliconFlow rejects a request that contains more than one system message
+    even when they are all grouped at the front (error 20015: "System message
+    must be at the beginning..."), so merge them into a single leading message.
     """
     clean = [{key: value for key, value in item.items() if key != "_module"} for item in messages]
     system = [item for item in clean if item.get("role") == "system"]
     conversation = [item for item in clean if item.get("role") != "system"]
+    if all(isinstance(item.get("content"), str) for item in system):
+        merged = "\n\n".join(item["content"].strip() for item in system if item["content"].strip())
+        return ([{"role": "system", "content": merged}] if merged else []) + conversation
     return system + conversation
 
 
@@ -2836,7 +2843,7 @@ class AgentCore:
         response = litellm.completion(
             model=self._model,
             max_tokens=max_tokens,
-            messages=messages,
+            messages=_system_first_messages(messages),
             api_key=self._api_key,
             api_base=self._api_base,
             stream=True,
@@ -5198,7 +5205,7 @@ class AgentCore:
                 response = litellm.completion(
                     model=self._model,
                     max_tokens=self._max_tokens,
-                    messages=messages,
+                    messages=_system_first_messages(messages),
                     api_key=self._api_key,
                     api_base=self._api_base,
                     timeout=90,

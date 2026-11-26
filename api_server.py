@@ -5975,8 +5975,11 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get("X-Lianxin-Shutdown") != "1":
                     return self._send({"ok": False, "error": "desktop_request_required"}, 403)
                 from utils.app_lifecycle import request_shutdown
-                from brain import decision_local
-                decision_local.stop()
+                try:
+                    from brain import decision_local
+                    decision_local.stop()
+                except Exception as exc:
+                    bridge_log.log("关闭", f"停止决策模型失败: {exc}")
                 self._send({"ok": True})
                 request_shutdown(self.server)
                 return
