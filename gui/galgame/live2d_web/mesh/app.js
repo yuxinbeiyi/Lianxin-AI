@@ -9,11 +9,11 @@
   const MASK_FAST_SAMPLES = 6;
   const MASK_SLOW_INTERVAL = 4000;
 
-  // 帧率上限：待机 20fps、交互/说话 30fps。15fps 下视线跟随会明显跳格，20 是流畅度下限。
+  // 帧率上限：待机 30fps、交互/说话 60fps，按屏幕 60Hz 分别是每 2 帧 / 每帧绘制。
   // mesh-avatar 的 advance(sec, fps) 内部是 round(sec * fps) 次 tick，而每次 tick
   // 都会完整形变并绘制一遍，因此必须让它每帧只 tick 一次（fps = 1/dt）。
-  const IDLE_FPS = 20;
-  const ACTIVE_FPS = 30;
+  const IDLE_FPS = 30;
+  const ACTIVE_FPS = 60;
   const ACTIVE_WINDOW_MS = 4000;
 
   function postToHost(message) {
@@ -296,11 +296,17 @@
       const hasTracking = Math.abs(tracking.x) > 0.005 || Math.abs(tracking.y) > 0.005;
       // 参数覆盖 blush，压掉动作自带的待机脸红；只有点击触发的 blushUntil 才为 1。
       const blush = now < blushUntil ? 1 : 0;
-      if (hasTracking) {
-        controls.gazeX = tracking.x * 0.8;
-        controls.gazeY = tracking.y * 0.6;
-        controls.angleX = tracking.x * 5;
-        controls.angleY = tracking.y * 4;
+      // setParameters 的 weight=1 会绕过运行时弹簧，而宿主每 100ms 才更新一次视线；
+      // 这里按 dt 做指数平滑，避免视线与转头每 100ms 硬跳一格。
+      const ease = 1 - Math.exp(-dt * (hasTracking ? 30 : 15));
+      controls.gazeX += (tracking.x * 1.0 - controls.gazeX) * ease;
+      controls.gazeY += (tracking.y * 1.0 - controls.gazeY) * ease;
+      controls.angleX += (tracking.x * 24 - controls.angleX) * ease;
+      controls.angleY += (tracking.y * 16 - controls.angleY) * ease;
+      const settled = !hasTracking
+        && Math.abs(controls.gazeX) < 0.01 && Math.abs(controls.gazeY) < 0.01
+        && Math.abs(controls.angleX) < 0.05 && Math.abs(controls.angleY) < 0.05;
+      if (hasTracking || (overrideApplied && !settled)) {
         avatar.setParameters({ ...controls, blush });
         overrideApplied = true;
         lastBlush = blush;

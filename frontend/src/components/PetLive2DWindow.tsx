@@ -243,18 +243,22 @@ export function PetLive2DWindow() {
   useEffect(() => {
     let disposed = false;
     const window = windowRef.current;
+    // 30Hz 采样：100ms 采样叠加平滑会带来约 250ms 的滞后，鼠标换边时像慢半拍。
+    // 上一轮采样未返回时跳过本次，避免慢 IPC 把请求堆起来。
+    let trackingBusy = false;
     const trackingTimer = setInterval(async () => {
-      if (disposed) return;
-      const frame = iframeRef.current;
-      if (!frame || !readyRef.current) return;
-      if (!visibleRef.current || !trackingEnabledRef.current || draggingRef.current) {
-        if (lastTrackingRef.current.x !== 0 || lastTrackingRef.current.y !== 0) {
-          lastTrackingRef.current = { x: 0, y: 0 };
-          sendToPlayer({ type: "tracking", x: 0, y: 0 });
-        }
-        return;
-      }
+      if (disposed || trackingBusy) return;
+      trackingBusy = true;
       try {
+        const frame = iframeRef.current;
+        if (!frame || !readyRef.current) return;
+        if (!visibleRef.current || !trackingEnabledRef.current || draggingRef.current) {
+          if (lastTrackingRef.current.x !== 0 || lastTrackingRef.current.y !== 0) {
+            lastTrackingRef.current = { x: 0, y: 0 };
+            sendToPlayer({ type: "tracking", x: 0, y: 0 });
+          }
+          return;
+        }
         const cursor = await cursorPosition();
         let origin = originRef.current;
         if (!origin) {
@@ -265,17 +269,19 @@ export function PetLive2DWindow() {
         const x = (cursor.x - origin.x) / scaleFactorRef.current;
         const y = (cursor.y - origin.y) / scaleFactorRef.current;
         const { width, height } = layoutRef.current;
-        const nearby = x > -180 && x < width + 180 && y > -180 && y < height + 180;
+        const nearby = x > -420 && x < width + 420 && y > -420 && y < height + 420;
         const nextX = nearby ? Math.max(-1, Math.min(1, (x - width / 2) / Math.max(1, width * 0.8))) : 0;
         const nextY = nearby ? Math.max(-1, Math.min(1, (height * 0.28 - y) / Math.max(1, height * 0.65))) : 0;
-        if (Math.abs(nextX - lastTrackingRef.current.x) > 0.01 || Math.abs(nextY - lastTrackingRef.current.y) > 0.01) {
+        if (Math.abs(nextX - lastTrackingRef.current.x) > 0.005 || Math.abs(nextY - lastTrackingRef.current.y) > 0.005) {
           lastTrackingRef.current = { x: nextX, y: nextY };
           sendToPlayer({ type: "tracking", x: nextX, y: nextY });
         }
       } catch {
         // Cursor lookups are best-effort.
+      } finally {
+        trackingBusy = false;
       }
-    }, 100);
+    }, 33);
     const visibilityTimer = setInterval(async () => {
       if (disposed) return;
       try {
