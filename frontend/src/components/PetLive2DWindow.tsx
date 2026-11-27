@@ -218,6 +218,7 @@ export function PetLive2DWindow() {
       if (data.type === "face-status") {
         const state = String(data.state || "");
         if (state === "error") setError(`摄像头面部追踪失败：${String(data.message || "未知原因")}`);
+        // delegate 是 GPU 不可用/过慢时的正常回退提示，不弹错误、不影响追踪开关。
         if (state === "off" || state === "error") faceTrackingRef.current = false;
         return;
       }

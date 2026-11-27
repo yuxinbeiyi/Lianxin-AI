@@ -336,18 +336,27 @@
     worker.onmessage = function (event) {
       const data = event.data || {};
       if (data.type === "ready") {
+        // ready 中的 delegate 是 worker 实际生效的后端（GPU 初始化失败时已回退 CPU）。
+        face.delegate = String(data.delegate || "").toUpperCase() === "GPU" ? "GPU" : "CPU";
         postFaceStatus("ready", data.delegate);
         startFaceFrames();
       } else if (data.type === "result") {
         faceRead(data.result, performance.now());
       } else if (data.type === "consumed") {
         face.busy = false;
+      } else if (data.type === "delegate") {
+        // worker 在 GPU 初始化失败或推理过慢时会回退到 CPU，同步实际生效的后端。
+        const actual = String(data.delegate || "").toUpperCase() === "GPU" ? "GPU" : "CPU";
+        face.delegate = actual;
+        postFaceStatus("delegate", actual);
       } else if (data.type === "error") {
+        // 必须释放摄像头并复位状态机：否则设备指示灯持续占用、且无法重试。
+        disableFace(true);
         postFaceStatus("error", "人脸模型推理失败");
       }
     };
     worker.onerror = function (event) {
-      face.busy = false;
+      disableFace(true);
       postFaceStatus("error", String((event && event.message) || "worker 加载失败"));
     };
     worker.postMessage({ type: "init", delegate: face.delegate });
