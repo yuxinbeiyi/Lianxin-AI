@@ -1,3 +1,7 @@
-*
-!.gitignore
-!README.md
+# Live2D 运行时资源纳入版本控制，保证 clone 后可直接运行。
+# 如需精简仓库体积，可按需取消下面几行的注释（均为运行时不读取的辅助文件）：
+# mesh/lianxin-yxavatar/source.png
+# mesh/lianxin-yxavatar/voice.wav
+# mesh/lianxin-yxavatar/previews/
+# mesh/lianxin-yxavatar/player/player.html
+# mesh/lianxin-yxavatar/player/player.js

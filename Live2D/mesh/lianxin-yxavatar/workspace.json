@@ -1,0 +1,181 @@
+{
+  "version": 1,
+  "name": "莲心立绘",
+  "ready": true,
+  "updated": 1794839009976.5557,
+  "kind": "image",
+  "origin": "单张图片 · 三点辅助定位",
+  "regions": [
+    {
+      "id": "semantic-1",
+      "name": "头发",
+      "parent": "head",
+      "points": [
+        [
+          682,
+          312
+        ],
+        [
+          708,
+          312
+        ],
+        [
+          708,
+          367
+        ],
+        [
+          682,
+          367
+        ]
+      ],
+      "sway": 1,
+      "visible": true,
+      "mask": "masks/semantic-1.png"
+    },
+    {
+      "id": "semantic-3",
+      "name": "面部皮肤",
+      "parent": "head",
+      "points": [
+        [
+          473,
+          349
+        ],
+        [
+          624,
+          349
+        ],
+        [
+          624,
+          503
+        ],
+        [
+          473,
+          503
+        ]
+      ],
+      "sway": 1,
+      "visible": true,
+      "mask": "masks/semantic-3.png"
+    },
+    {
+      "id": "semantic-2",
+      "name": "身体皮肤",
+      "parent": "body",
+      "points": [
+        [
+          147,
+          454
+        ],
+        [
+          892,
+          454
+        ],
+        [
+          892,
+          1527
+        ],
+        [
+          147,
+          1527
+        ]
+      ],
+      "sway": 1,
+      "visible": true,
+      "mask": "masks/semantic-2.png"
+    },
+    {
+      "id": "semantic-4",
+      "name": "服装",
+      "parent": "body",
+      "points": [
+        [
+          100,
+          9
+        ],
+        [
+          900,
+          9
+        ],
+        [
+          900,
+          1535
+        ],
+        [
+          100,
+          1535
+        ]
+      ],
+      "sway": 1,
+      "visible": true,
+      "mask": "masks/semantic-4.png"
+    },
+    {
+      "id": "semantic-5",
+      "name": "其他前景",
+      "parent": "body",
+      "points": [
+        [
+          457,
+          348
+        ],
+        [
+          621,
+          348
+        ],
+        [
+          621,
+          546
+        ],
+        [
+          457,
+          546
+        ]
+      ],
+      "sway": 1,
+      "visible": true,
+      "mask": "masks/semantic-5.png"
+    }
+  ],
+  "settings": {
+    "sway": 1.18,
+    "talkGain": 1,
+    "mouthGain": 1.5,
+    "idle": true,
+    "blink": true,
+    "background": "checker",
+    "loop": true
+  },
+  "keyframes": [],
+  "layerVisibility": {},
+  "motions": {
+    "semantic-1": {
+      "enabled": false,
+      "amplitude": 20,
+      "period": 12,
+      "kind": "rotate",
+      "pivot": [
+        695,
+        312
+      ],
+      "tip": [
+        621.2457310740521,
+        585.9411710247308
+      ]
+    },
+    "semantic-4": {
+      "enabled": false,
+      "amplitude": 7.1,
+      "period": 3,
+      "kind": "rotate",
+      "pivot": [
+        500,
+        9
+      ],
+      "tip": [
+        500,
+        1535
+      ]
+    }
+  }
+}

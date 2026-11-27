@@ -1,0 +1,320 @@
+{
+	"Version": 3,
+	"Parameters": [
+		{
+			"Id": "ParamArmSway",
+			"GroupId": "",
+			"Name": "Lianxin Arm Sway"
+		},
+		{
+			"Id": "ParamAngleX",
+			"GroupId": "ParamGroupFace",
+			"Name": "角度 X"
+		},
+		{
+			"Id": "ParamAngleY",
+			"GroupId": "ParamGroupFace",
+			"Name": "角度 Y"
+		},
+		{
+			"Id": "ParamAngleZ",
+			"GroupId": "ParamGroupFace",
+			"Name": "角度 Z"
+		},
+		{
+			"Id": "ParamEyeLOpen",
+			"GroupId": "ParamGroupEyes",
+			"Name": "左眼开合"
+		},
+		{
+			"Id": "ParamEyeROpen",
+			"GroupId": "ParamGroupEyes",
+			"Name": "右眼开合"
+		},
+		{
+			"Id": "ParamEyeBallX",
+			"GroupId": "ParamGroupEyes",
+			"Name": "眼球 X"
+		},
+		{
+			"Id": "ParamEyeBallY",
+			"GroupId": "ParamGroupEyes",
+			"Name": "眼球 Y"
+		},
+		{
+			"Id": "ParamEyeBallForm",
+			"GroupId": "ParamGroupEyes",
+			"Name": "果冻眼"
+		},
+		{
+			"Id": "ParamBrowLY",
+			"GroupId": "ParamGroupBrows",
+			"Name": "左眉 Y"
+		},
+		{
+			"Id": "ParamBrowRY",
+			"GroupId": "ParamGroupBrows",
+			"Name": "右眉 Y"
+		},
+		{
+			"Id": "ParamMouthForm",
+			"GroupId": "ParamGroupMouth",
+			"Name": "嘴型"
+		},
+		{
+			"Id": "ParamMouthOpenY",
+			"GroupId": "ParamGroupMouth",
+			"Name": "嘴巴开合"
+		},
+		{
+			"Id": "ParamBodyAngleX",
+			"GroupId": "ParamGroupBody",
+			"Name": "身体角度 X"
+		},
+		{
+			"Id": "ParamBodyAngleY",
+			"GroupId": "ParamGroupBody",
+			"Name": "身体角度 Y"
+		},
+		{
+			"Id": "ParamBodyAngleZ",
+			"GroupId": "ParamGroupBody",
+			"Name": "身体角度 Z"
+		},
+		{
+			"Id": "ParamBodyLean",
+			"GroupId": "ParamGroupBody",
+			"Name": "身体前后倾"
+		},
+		{
+			"Id": "ParamProportion",
+			"GroupId": "ParamGroupBody",
+			"Name": "大小变（头身比）"
+		},
+		{
+			"Id": "ParamBreath",
+			"GroupId": "ParamGroupBody",
+			"Name": "呼吸"
+		},
+		{
+			"Id": "ParamHairFront",
+			"GroupId": "ParamGroupPhysics",
+			"Name": "前发摆动"
+		},
+		{
+			"Id": "ParamHairBack",
+			"GroupId": "ParamGroupPhysics",
+			"Name": "后发摆动"
+		}
+	],
+	"ParameterGroups": [
+		{
+			"Id": "ParamGroupFace",
+			"GroupId": "",
+			"Name": "面部"
+		},
+		{
+			"Id": "ParamGroupEyes",
+			"GroupId": "",
+			"Name": "眼睛"
+		},
+		{
+			"Id": "ParamGroupBrows",
+			"GroupId": "",
+			"Name": "眉毛"
+		},
+		{
+			"Id": "ParamGroupMouth",
+			"GroupId": "",
+			"Name": "嘴巴"
+		},
+		{
+			"Id": "ParamGroupBody",
+			"GroupId": "",
+			"Name": "身体"
+		},
+		{
+			"Id": "ParamGroupPhysics",
+			"GroupId": "",
+			"Name": "物理"
+		}
+	],
+	"Parts": [
+		{
+			"Id": "PartHead",
+			"Name": "头部"
+		},
+		{
+			"Id": "PartHairBack",
+			"Name": "后发"
+		},
+		{
+			"Id": "PartFace",
+			"Name": "面部"
+		},
+		{
+			"Id": "PartHairFront",
+			"Name": "前发"
+		},
+		{
+			"Id": "PartHeadAccessories",
+			"Name": "头部附件"
+		},
+		{
+			"Id": "PartExtra",
+			"Name": "附加物"
+		},
+		{
+			"Id": "PartBody",
+			"Name": "身体"
+		}
+	],
+	"CombinedParameters": [
+		[
+			"ParamAngleX",
+			"ParamAngleY"
+		],
+		[
+			"ParamBodyAngleX",
+			"ParamBodyAngleY"
+		],
+		[
+			"ParamEyeBallX",
+			"ParamEyeBallY"
+		]
+	],
+	"Drawables": [
+		{
+			"Id": "ArtMeshEyewear",
+			"Name": "眼镜_已确认开关草稿"
+		},
+		{
+			"Id": "ArtMeshHeadwear",
+			"Name": "头饰_发蝴蝶结_草稿"
+		},
+		{
+			"Id": "ArtMeshFrontHair",
+			"Name": "前发_side_画面右_草稿"
+		},
+		{
+			"Id": "ArtMeshFrontHair2",
+			"Name": "前发_side_画面左_草稿"
+		},
+		{
+			"Id": "ArtMeshFrontHair3",
+			"Name": "前发_刘海_草稿"
+		},
+		{
+			"Id": "ArtMeshFrontHair4",
+			"Name": "前发_跨眼细发丝_草稿"
+		},
+		{
+			"Id": "ArtMeshEyebrow",
+			"Name": "眉毛_角色右_可见段"
+		},
+		{
+			"Id": "ArtMeshEyelash",
+			"Name": "上睫毛_角色右_草稿"
+		},
+		{
+			"Id": "ArtMeshIrides",
+			"Name": "虹膜_角色右_隐藏区补绘"
+		},
+		{
+			"Id": "ArtMeshEyewhite",
+			"Name": "眼白_角色右_隐藏区补绘"
+		},
+		{
+			"Id": "ArtMeshFrontHair5",
+			"Name": "前发_角色左跨眼细发丝_草稿"
+		},
+		{
+			"Id": "ArtMeshEyebrow2",
+			"Name": "眉毛_角色左_可见段"
+		},
+		{
+			"Id": "ArtMeshEyelash2",
+			"Name": "上睫毛_角色左_草稿"
+		},
+		{
+			"Id": "ArtMeshIrides2",
+			"Name": "虹膜_角色左_隐藏区补绘"
+		},
+		{
+			"Id": "ArtMeshEyewhite2",
+			"Name": "眼白_角色左_隐藏区补绘"
+		},
+		{
+			"Id": "ArtMeshLayer7",
+			"Name": "参考_原图闭口_编辑预览专用"
+		},
+		{
+			"Id": "ArtMeshMouth",
+			"Name": "口腔_张口基底_草稿"
+		},
+		{
+			"Id": "ArtMeshFace",
+			"Name": "脸_双眼与嘴已去除_补皮"
+		},
+		{
+			"Id": "ArtMeshFace2",
+			"Name": "脸_额头与脸缘补色_草稿"
+		},
+		{
+			"Id": "ArtMeshEars",
+			"Name": "耳朵_画面右_待补全"
+		},
+		{
+			"Id": "ArtMeshEars2",
+			"Name": "耳朵_画面左_待补全"
+		},
+		{
+			"Id": "ArtMeshNeck",
+			"Name": "脖子_可见部分"
+		},
+		{
+			"Id": "ArtMeshLegwear",
+			"Name": "腿_角色左_画面右_内侧补绘"
+		},
+		{
+			"Id": "ArtMeshLegwear2",
+			"Name": "腿_角色右_画面左_精细分层"
+		},
+		{
+			"Id": "ArtMeshHandwearR",
+			"Name": "袖臂_角色右_画面左_手已拆"
+		},
+		{
+			"Id": "ArtMeshHandwear",
+			"Name": "手_角色右_画面左_独立_腕部补绘"
+		},
+		{
+			"Id": "ArtMeshLayer5",
+			"Name": "袖臂_角色左_画面右_手已拆"
+		},
+		{
+			"Id": "ArtMeshHandwear2",
+			"Name": "手_角色左_画面右_独立_腕部补绘"
+		},
+		{
+			"Id": "ArtMeshLayer6",
+			"Name": "身体衣服_主体_双臂已移除"
+		},
+		{
+			"Id": "ArtMeshLayerL",
+			"Name": "补绘_肩部与躯干内侧_角色右_画面左"
+		},
+		{
+			"Id": "ArtMeshLayerR",
+			"Name": "补绘_肩部与躯干内侧_角色左_画面右"
+		},
+		{
+			"Id": "ArtMeshLegwear3",
+			"Name": "腿_画面右_摆动内侧支撑"
+		},
+		{
+			"Id": "ArtMeshBackHair",
+			"Name": "后发_马尾_待补遮挡"
+		}
+	]
+}
