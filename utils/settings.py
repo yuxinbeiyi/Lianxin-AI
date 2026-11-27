@@ -26,6 +26,7 @@ _DEFAULT_SETTINGS = {
     "galgame_sprite_scale": 100,         # Galgame 角色精灵缩放（%，100=桌宠原比例 95x150）
     "galgame_speaking_bounce": True,     # Galgame 说话时弹跳动画
     "galgame_auto_show_dialog": True,    # 桌宠收到莲心消息时自动显示对话框
+    "galgame_face_delegate": "cpu",      # Live2D 摄像头面部推理后端："cpu" / "gpu"
     "galgame_action_triggers": {         # Galgame 行为动作触发：事件 → 动画状态
         "thinking": "think",
         "speaking": "happy",
@@ -230,6 +231,15 @@ class SettingsManager:
     @galgame_auto_show_dialog.setter
     def galgame_auto_show_dialog(self, val: bool):
         self._settings["galgame_auto_show_dialog"] = bool(val)
+        self.save()
+
+    @property
+    def galgame_face_delegate(self) -> str:
+        return "gpu" if str(self._settings.get("galgame_face_delegate", "cpu") or "").lower() == "gpu" else "cpu"
+
+    @galgame_face_delegate.setter
+    def galgame_face_delegate(self, val: str):
+        self._settings["galgame_face_delegate"] = "gpu" if str(val or "").lower() == "gpu" else "cpu"
         self.save()
 
     @property

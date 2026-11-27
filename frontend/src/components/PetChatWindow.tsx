@@ -14,7 +14,7 @@ type PetMovedPayload = { label?: string; x: number; y: number; width: number; he
 
 const DEFAULT_VALUES: PetSettingsValues = {
   fontSize: 12, fontBold: false, typingSpeed: 40, panelWidth: 360, panelHeight: 300,
-  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true,
+  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu",
 };
 type ResizeDirection = "East" | "North" | "NorthEast" | "NorthWest" | "South" | "SouthEast" | "SouthWest" | "West";
 const RESIZE_DIRECTIONS: Record<string, ResizeDirection> = {

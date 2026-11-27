@@ -195,7 +195,7 @@
   };
   const face = {
     mode: "off", worker: null, stream: null, video: null, timer: null,
-    busy: false, weight: 0, seenAt: -1e9, zero: null, recent: [], target: {}, out: {},
+    delegate: "CPU", busy: false, weight: 0, seenAt: -1e9, zero: null, recent: [], target: {}, out: {},
   };
   const faceFilter = {
     x: oneEuro(0.5, 0.05), y: oneEuro(0.5, 0.05), z: oneEuro(0.5, 0.05),
@@ -350,7 +350,7 @@
       face.busy = false;
       postFaceStatus("error", String((event && event.message) || "worker 加载失败"));
     };
-    worker.postMessage({ type: "init" });
+    worker.postMessage({ type: "init", delegate: face.delegate });
   }
 
   async function enableFace() {
@@ -418,6 +418,17 @@
     if (active) { void enableFace(); return true; }
     disableFace(true);
     return false;
+  }
+
+  function setFaceDelegate(value) {
+    const next = String(value || "").toLowerCase() === "gpu" ? "GPU" : "CPU";
+    if (next === face.delegate) return;
+    face.delegate = next;
+    // 换后端要重建 worker 与模型，摄像头一起重启最省事；不需重载整个 Live2D。
+    if (face.mode === "on" || face.mode === "starting") {
+      disableFace(false);
+      void enableFace();
+    }
   }
 
   // 说话时嘴巴交给 TTS（mesh-avatar 的 lipSync 会取 max），这里只负责权重淡入淡出。
@@ -582,6 +593,7 @@
     setSpeech: setSpeech,
     setState: setState,
     setFace: setFace,
+    setFaceDelegate: setFaceDelegate,
     setAutoRotate: setAutoRotate,
     // 宿主缩放窗口后会立刻索取一帧 mask，避免"尺寸已变、mask 还是旧的"空窗期。
     maskNow: function () { startMaskSampling(true); },
@@ -603,6 +615,7 @@
         else if (data.type === "thinking") api.setThinking(Boolean(data.active));
         else if (data.type === "state") api.setState(String(data.state || "idle"), Boolean(data.visible));
         else if (data.type === "face") api.setFace(Boolean(data.active));
+        else if (data.type === "face-delegate") api.setFaceDelegate(String(data.value || "cpu"));
         else if (data.type === "auto-rotate") api.setAutoRotate(Boolean(data.active));
         else if (data.type === "mask-now" && typeof api.maskNow === "function") api.maskNow();
         else if (data.type === "dispose") api.dispose();

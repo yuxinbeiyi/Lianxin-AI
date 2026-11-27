@@ -6,7 +6,7 @@ import "../styles/pet-settings.css";
 
 const DEFAULTS: PetSettingsValues = {
   fontSize: 12, fontBold: false, typingSpeed: 40, panelWidth: 360, panelHeight: 300,
-  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true,
+  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu",
 };
 
 function Card({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -86,6 +86,15 @@ export function PetSettingsPanel({ onClose }: { onClose: () => void }) {
             <Toggle label="说话时弹跳" checked={values.speakingBounce} onChange={(value) => patch("speakingBounce", value)} />
             <Toggle label="收到莲心消息时自动显示对话框" checked={values.autoShowDialog} onChange={(value) => patch("autoShowDialog", value)} />
             <p className="memory-note">启动/隐藏快捷键：Ctrl+Alt+X（全局热键）。</p>
+          </Card>
+          <Card title="Live2D 摄像头推理" hint="面部追踪可切 CPU / GPU；保存后自动重启摄像头追踪，不重载角色。GPU 不可用或太慢时会自动回退 CPU。">
+            <label className="global-settings-field">
+              <span>推理后端</span>
+              <select value={values.faceDelegate} onChange={(event) => patch("faceDelegate", event.target.value as PetSettingsValues["faceDelegate"])}>
+                <option value="cpu">CPU</option>
+                <option value="gpu">GPU</option>
+              </select>
+            </label>
           </Card>
           <Card title="行为动作触发" hint="不同事件发生时角色播放的动画；Live2D 使用自己的表情与点头/摇头交互，精灵使用以下动作。">
             {(state?.triggerItems ?? []).map((item) => (

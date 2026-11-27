@@ -48,6 +48,7 @@ _PET_SETTINGS_FIELDS = {
     "spriteScale": "galgame_sprite_scale",
     "speakingBounce": "galgame_speaking_bounce",
     "autoShowDialog": "galgame_auto_show_dialog",
+    "faceDelegate": "galgame_face_delegate",
 }
 _PET_SETTINGS_INT_RANGES = {
     "fontSize": (8, 24), "typingSpeed": (5, 200),
@@ -55,6 +56,7 @@ _PET_SETTINGS_INT_RANGES = {
     "panelOpacity": (30, 100), "spriteScale": (50, 300),
 }
 _PET_SETTINGS_BOOLS = ("fontBold", "speakingBounce", "autoShowDialog")
+_PET_SETTINGS_DELEGATES = ("faceDelegate",)
 
 
 def request_pet_open() -> None:
@@ -3824,6 +3826,10 @@ class LianxinBridge:
                 if not isinstance(value, bool):
                     raise ValueError(f"桌宠设置项 {name} 需要布尔值")
                 validated[name] = value
+            elif name in _PET_SETTINGS_DELEGATES:
+                if not isinstance(value, str) or value.lower() not in ("cpu", "gpu"):
+                    raise ValueError(f"桌宠设置项 {name} 需要 cpu 或 gpu")
+                validated[name] = value.lower()
             else:
                 raise ValueError(f"不支持的桌宠设置项：{name}")
         allowed_states = {value for value, _ in SELECTABLE_STATES}

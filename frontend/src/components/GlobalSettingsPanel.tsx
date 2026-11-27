@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type SyntheticEvent, type WheelEvent as ReactWheelEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Check, ChevronRight, ImagePlus, Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
@@ -8,6 +8,21 @@ type Props = { onClose: () => void };
 type Group = "general" | "avatars" | "launch" | "performance" | "chat";
 type AppItem = SettingsPanelState["quickLaunch"][number];
 const groups: Array<{ id: Group; label: string }> = [{ id: "general", label: "常规" }, { id: "avatars", label: "头像风格" }, { id: "launch", label: "快捷启动" }, { id: "performance", label: "性能" }, { id: "chat", label: "桌面聊天" }];
+type CropState = {
+  role: "assistant" | "user" | "character";
+  url: string;
+  sourcePath?: string;
+  zoom: number;
+  x: number;
+  y: number;
+  aspect?: number;
+};
+const CROP_RATIO: Record<CropState["role"], number> = { character: 810 / 1290, assistant: 1, user: 1 };
+// 返回 scale=1 时图片相对取景框的宽高倍数，保证整框被覆盖。
+function coverFactor(aspect: number, ratio: number) {
+  const value = aspect || ratio;
+  return value >= ratio ? { x: value / ratio, y: 1 } : { x: 1, y: ratio / value };
+}
 const backgroundKeys = ["backgroundEnabled", "backgroundSource", "backgroundSourceType", "backgroundOpacity", "chatBackgroundOpacity", "backgroundFitMode"] as const;
 
 function Card({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) { return <section className="global-settings-card"><header><h3>{title}</h3>{hint && <p>{hint}</p>}</header>{children}</section>; }
@@ -26,7 +41,8 @@ export function GlobalSettingsPanel({ onClose }: Props) {
   const [saving, setSaving] = useState(false);
   const [appDraft, setAppDraft] = useState<AppItem | null>(null);
   const [appDraftIndex, setAppDraftIndex] = useState<number | null>(null);
-  const [crop, setCrop] = useState<{ role: "assistant" | "user" | "character"; url: string; sourcePath?: string; zoom: number; x: number; y: number } | null>(null);
+  const [crop, setCrop] = useState<CropState | null>(null);
+  const cropDragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -65,25 +81,73 @@ export function GlobalSettingsPanel({ onClose }: Props) {
   const importAvatar = async (role: "assistant" | "user") => {
     try {
       const path = await open({ multiple: false, filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] }] });
-      if (typeof path === "string") setCrop({ role, url: await invoke<string>("read_image_preview", { path }), sourcePath: path, zoom: 1, x: 50, y: 50 });
+      if (typeof path === "string") setCrop({ role, url: await invoke<string>("read_image_preview", { path }), sourcePath: path, zoom: 1, x: 0, y: 0, aspect: 0 });
     } catch (cause) { setError(`读取图片失败：${String(cause)}`); }
   };
   const importMainAvatar = async () => {
     try {
       const path = await open({ multiple: false, filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] }] });
-      if (typeof path === "string") setCrop({ role: "character", url: await invoke<string>("read_image_preview", { path }), sourcePath: path, zoom: 1, x: 50, y: 50 });
+      if (typeof path === "string") setCrop({ role: "character", url: await invoke<string>("read_image_preview", { path }), sourcePath: path, zoom: 1, x: 0, y: 0, aspect: 0 });
     } catch (cause) { setError(`读取主头像图片失败：${String(cause)}`); }
+  };
+  const clampCrop = (value: CropState): CropState => {
+    const factor = coverFactor(value.aspect ?? 0, CROP_RATIO[value.role]);
+    return {
+      ...value,
+      x: Math.min(0, Math.max(100 - factor.x * value.zoom * 100, value.x)),
+      y: Math.min(0, Math.max(100 - factor.y * value.zoom * 100, value.y)),
+    };
+  };
+  const startCropDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    cropDragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+  };
+  const moveCropDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = cropDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const width = Math.max(1, event.currentTarget.clientWidth);
+    const height = Math.max(1, event.currentTarget.clientHeight);
+    const dx = (event.clientX - drag.x) / width * 100;
+    const dy = (event.clientY - drag.y) / height * 100;
+    drag.x = event.clientX; drag.y = event.clientY;
+    setCrop((prev) => prev ? clampCrop({ ...prev, x: prev.x + dx, y: prev.y + dy }) : prev);
+  };
+  const endCropDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    cropDragRef.current = null;
+  };
+  const zoomCrop = (event: ReactWheelEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const px = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+    const py = ((event.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+    setCrop((prev) => {
+      if (!prev) return prev;
+      const zoom = Math.min(4, Math.max(1, prev.zoom * Math.exp(-event.deltaY * 0.0015)));
+      const scale = zoom / prev.zoom;
+      return clampCrop({ ...prev, zoom, x: px - (px - prev.x) * scale, y: py - (py - prev.y) * scale });
+    });
+  };
+  const centerCrop = (event: SyntheticEvent<HTMLImageElement>) => {
+    const image = event.currentTarget;
+    const aspect = image.naturalWidth / Math.max(1, image.naturalHeight);
+    setCrop((prev) => {
+      if (!prev) return prev;
+      const factor = coverFactor(aspect, CROP_RATIO[prev.role]);
+      return clampCrop({ ...prev, aspect, zoom: 1, x: (100 - factor.x * 100) / 2, y: (100 - factor.y * 100) / 2 });
+    });
   };
   const saveCrop = async () => {
     if (!crop) return;
     const image = new Image(); image.src = crop.url;
     await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = () => reject(new Error("图片读取失败")); });
-    const ratio = crop.role === "character" ? 810 / 1290 : 1;
-    const cropWidth = Math.min(image.naturalWidth, image.naturalHeight * ratio) / crop.zoom;
-    const cropHeight = cropWidth / ratio;
+    const factor = coverFactor(crop.aspect ?? image.naturalWidth / Math.max(1, image.naturalHeight), CROP_RATIO[crop.role]);
+    const sourceWidth = image.naturalWidth / (factor.x * crop.zoom);
+    const sourceHeight = image.naturalHeight / (factor.y * crop.zoom);
+    const sourceX = (-crop.x / 100) / (factor.x * crop.zoom) * image.naturalWidth;
+    const sourceY = (-crop.y / 100) / (factor.y * crop.zoom) * image.naturalHeight;
     const canvas = document.createElement("canvas"); canvas.width = crop.role === "character" ? 810 : 512; canvas.height = crop.role === "character" ? 1290 : 512;
     const ctx = canvas.getContext("2d"); if (!ctx) return;
-    ctx.drawImage(image, (image.naturalWidth - cropWidth) * crop.x / 100, (image.naturalHeight - cropHeight) * crop.y / 100, cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
     try {
       const dataUrl = canvas.toDataURL("image/png");
       const updated = await lianxinApi.saveAvatarImage(crop.role, dataUrl, crop.sourcePath);
@@ -135,6 +199,6 @@ export function GlobalSettingsPanel({ onClose }: Props) {
     </main></div>
     <footer className="global-settings-footer"><p role="status" aria-live="polite">{error || notice}</p><button className="secondary" onClick={() => void close()}>取消</button><button className="primary" disabled={saving} onClick={() => void save()}>{saving ? "保存中…" : <><Save size={15} />保存设置</>}</button></footer>
     {appDraft && <div className="global-settings-modal-backdrop"><div className="global-settings-modal" role="dialog" aria-modal="true" aria-labelledby="quick-launch-title"><button className="global-settings-close" onClick={() => setAppDraft(null)} aria-label="关闭"><X /></button><h3 id="quick-launch-title">{appDraftIndex === null ? "添加应用" : "编辑应用"}</h3><label className="global-settings-field"><span>应用名称</span><input maxLength={50} value={appDraft.name} onChange={(e) => setAppDraft({ ...appDraft, name: e.target.value })} /></label><label className="global-settings-field"><span>可执行文件名</span><input maxLength={100} value={appDraft.exe_name} onChange={(e) => setAppDraft({ ...appDraft, exe_name: e.target.value })} /></label><div className="global-settings-path"><input placeholder="完整路径" value={appDraft.path} onChange={(e) => setAppDraft({ ...appDraft, path: e.target.value })} /><button onClick={() => void pickPath("app")}>浏览</button></div><div className="global-settings-modal-actions"><button className="secondary" onClick={() => setAppDraft(null)}>取消</button><button className="primary" onClick={() => { if (!appDraft.name.trim()) { setError("应用名称不能为空"); return; } if (!appDraft.path.trim() && !appDraft.exe_name.trim()) { setError("完整路径和可执行文件名至少填写一个"); return; } const list = [...state.quickLaunch]; if (appDraftIndex !== null) list[appDraftIndex] = { ...appDraft, name: appDraft.name.trim() }; else list.push({ ...appDraft, name: appDraft.name.trim() }); void saveApps(list); setAppDraft(null); }}>保存应用</button></div></div></div>}
-    {crop && <div className="global-settings-modal-backdrop"><div className="global-settings-modal global-settings-crop-modal" role="dialog" aria-modal="true" aria-labelledby="crop-title"><button className="global-settings-close" onClick={() => setCrop(null)} aria-label="关闭"><X /></button><h3 id="crop-title">裁剪头像</h3><div className={`global-settings-crop-preview ${crop.role === "character" ? "is-portrait" : ""}`}><img src={crop.url} alt="待裁剪图片" style={{ width: `${crop.zoom * 100}%`, height: `${crop.zoom * 100}%`, left: `${50 - crop.x}%`, top: `${50 - crop.y}%` }} /></div><label className="global-settings-field"><span>缩放</span><input type="range" min="1" max="3" step="0.01" value={crop.zoom} onChange={(e) => setCrop({ ...crop, zoom: Number(e.target.value) })} /></label><label className="global-settings-field"><span>水平位置</span><input type="range" min="0" max="100" value={crop.x} onChange={(e) => setCrop({ ...crop, x: Number(e.target.value) })} /></label><label className="global-settings-field"><span>垂直位置</span><input type="range" min="0" max="100" value={crop.y} onChange={(e) => setCrop({ ...crop, y: Number(e.target.value) })} /></label><div className="global-settings-modal-actions"><button className="secondary" onClick={() => setCrop(null)}>取消</button><button className="primary" onClick={() => void saveCrop()}><Check size={15} />应用裁剪</button></div></div></div>}
+    {crop && <div className="global-settings-modal-backdrop"><div className="global-settings-modal global-settings-crop-modal" role="dialog" aria-modal="true" aria-labelledby="crop-title"><button className="global-settings-close" onClick={() => setCrop(null)} aria-label="关闭"><X /></button><h3 id="crop-title">裁剪头像</h3><div className={`global-settings-crop-preview is-draggable${crop.role === "character" ? " is-portrait" : ""}`} onPointerDown={startCropDrag} onPointerMove={moveCropDrag} onPointerUp={endCropDrag} onPointerCancel={endCropDrag} onWheel={zoomCrop}><img src={crop.url} alt="待裁剪图片" draggable={false} onLoad={centerCrop} style={{ width: `${coverFactor(crop.aspect ?? 0, CROP_RATIO[crop.role]).x * crop.zoom * 100}%`, height: `${coverFactor(crop.aspect ?? 0, CROP_RATIO[crop.role]).y * crop.zoom * 100}%`, left: `${crop.x}%`, top: `${crop.y}%`, transform: "none", opacity: crop.aspect ? 1 : 0 }} /></div><p className="memory-note">{crop.role === "character" ? "取景框固定为 810:1290；" : "取景框为方形；"}拖动图片调整位置，滚轮缩放，框内所见即所得。</p><div className="global-settings-modal-actions"><button className="secondary" onClick={() => setCrop(null)}>取消</button><button className="primary" onClick={() => void saveCrop()}><Check size={15} />应用裁剪</button></div></div></div>}
   </section></div>;
 }

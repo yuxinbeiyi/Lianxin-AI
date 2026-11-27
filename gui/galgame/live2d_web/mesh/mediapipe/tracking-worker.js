@@ -7,6 +7,7 @@ const { FaceLandmarker, FilesetResolver } = self.exports;
 let tracker, lastFrame = -Infinity, delegate = 'CPU', frames = 0, gpuSamples = 0, gpuMs = 0;
 self.onmessage = async ({ data }) => {
   if (data.type === 'init') {
+    delegate = data.delegate === 'GPU' ? 'GPU' : 'CPU';
     try {
       const files = await FilesetResolver.forVisionTasks(base);
       const options = { runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true };

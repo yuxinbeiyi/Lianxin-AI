@@ -183,6 +183,10 @@ export function PetLive2DWindow() {
   useEffect(() => { void loadSettings(); }, [loadSettings]);
 
   useEffect(() => {
+    sendToPlayer({ type: "face-delegate", value: settings?.faceDelegate ?? "cpu" });
+  }, [settings?.faceDelegate, sendToPlayer]);
+
+  useEffect(() => {
     const percent = settings?.spriteScale ?? 100;
     const next = wheelScale ?? Math.max(0.4, Math.min(3, percent / 100));
     void applyLayout(next);
@@ -202,6 +206,7 @@ export function PetLive2DWindow() {
         sendToPlayer({ type: "state", state: "idle", visible: visibleRef.current });
         sendToPlayer({ type: "thinking", active: thinkingRef.current && !speakingRef.current });
         sendToPlayer({ type: "auto-rotate", active: autoRotateRef.current });
+        sendToPlayer({ type: "face-delegate", value: settingsRef.current?.faceDelegate ?? "cpu" });
         // 页面重载后摄像头已释放，若之前开着就重新打开。
         if (faceTrackingRef.current) sendToPlayer({ type: "face", active: true });
         return;
