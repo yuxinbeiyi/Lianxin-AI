@@ -43,17 +43,18 @@
   let lastAction = -Infinity;
   let motionBusyUntil = 0;
   let motionPriority = 0;
-  const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh", "doze"];
+  const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh"];
   const IDLE_ROTATE_MS = 18000;
-  // 闲置 3 分钟打一次瞌睡。用独立的“用户交互”时间戳，避免自动轮播刷新 lastInteraction
+  // 闲置 25 分钟打一次瞌睡。用独立的“用户交互”时间戳，避免自动轮播刷新 lastInteraction
   // 后永不触发；鼠标移动、点击、说话/思考状态变化才算交互。
-  const IDLE_DOZE_MS = 180000;
+  const IDLE_DOZE_MS = 25 * 60 * 1000;
   let lastUserInteraction = 0;
   let lastIdleDozeAt = 0;
   let autoRotate = true;
   let idleRotationIndex = 0;
   let nextAutoRotate = 0;
   let blushUntil = 0;
+  let dozeUntil = 0;
   let lastBlush = -1;
   // 踮脚尖：由 setEditorView(panY) 驱动整体上抬/落下，tiptoeUntil 到期后归零。
   let tiptoeUntil = 0;
@@ -117,6 +118,8 @@
   function playAction(id, level, now, expressionName) {
     if (!avatar || typeof avatar.play !== "function") return false;
     const duration = motionMs[id] || 2000;
+    if (id === "doze") dozeUntil = now + duration;
+    else dozeUntil = 0;
     lastAction = now;
     lastInteraction = now;
     motionBusyUntil = now + duration;
@@ -135,6 +138,17 @@
     const now = performance.now();
     lastInteraction = now;
     lastUserInteraction = now;
+
+    // 瞌睡中任意点击都先唤醒：停掉瞌睡动作自带的闭眼曲线，再走本次点击的反应。
+    if (now < dozeUntil) {
+      dozeUntil = 0;
+      expression = "neutral";
+      expressionUntil = 0;
+      lastAction = -Infinity;
+      motionBusyUntil = 0;
+      motionPriority = 0;
+      if (avatar && typeof avatar.play === "function") avatar.play("surprise");
+    }
 
     if (key === "blush") {
       blushUntil = now + 2600;
@@ -659,13 +673,13 @@
       time += dt;
 
       if (expression !== "neutral" && now > expressionUntil) expression = "neutral";
-      const effective = thinking && state !== "talking" ? "halfLidded" : expression;
+      const effective = expression;
       if (effective !== lastAppliedExpression && typeof avatar.setExpression === "function") {
         avatar.setExpression(effective);
         lastAppliedExpression = effective;
       }
 
-      // 闲置 3 分钟打瞌睡：只按“真实交互”计时，自动轮播播动作不算交互。
+      // 闲置 25 分钟打瞌睡：只按“真实交互”计时，自动轮播播动作不算交互。
       // 说话、思考、摄像头追踪、页面隐藏时跳过，避免打断实时链路。
       if (state !== "talking" && !thinking && face.weight < 0.001 && !document.hidden
           && now >= motionBusyUntil

@@ -2162,7 +2162,8 @@ ${errors.join("\n")}`);
 
   // packages/runtime/src/engine/kana.js
   var VOWELS = {
-    a: { open: 0.9, form: 0, label: "\u3042" },
+    // Lianxin preference: render the "a" vowel with the round "o" mouth.
+    a: { open: 0.75, form: 0.6, label: "\u3042" },
     i: { open: 0.5, form: -0.85, label: "\u3044" },
     u: { open: 0.4, form: 0.9, label: "\u3046" },
     e: { open: 0.62, form: -0.4, label: "\u3048" },

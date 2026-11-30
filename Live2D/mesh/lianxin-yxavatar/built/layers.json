@@ -3,7 +3,7 @@
     1024,
     1536
   ],
-  "build": "afb8a00a2234",
+  "build": "facefix1",
   "layers": {
     "eye0_ball": [
       440,
@@ -199,36 +199,5 @@
     }
   ],
   "version": 1,
-  "customLayers": [
-    {
-      "name": "detail_semantic-5",
-      "id": "semantic-5",
-      "sway": 1.0,
-      "parent": "body"
-    },
-    {
-      "name": "detail_semantic-4",
-      "id": "semantic-4",
-      "sway": 1.0,
-      "parent": "body"
-    },
-    {
-      "name": "detail_semantic-2",
-      "id": "semantic-2",
-      "sway": 1.0,
-      "parent": "body"
-    },
-    {
-      "name": "detail_semantic-3",
-      "id": "semantic-3",
-      "sway": 1.0,
-      "parent": "head"
-    },
-    {
-      "name": "detail_semantic-1",
-      "id": "semantic-1",
-      "sway": 1.0,
-      "parent": "head"
-    }
-  ]
+  "customLayers": []
 }
