@@ -968,7 +968,7 @@ ${errors.join("\n")}`);
     float line = uMouthState.z * (1.0 - s * s);
     float hk = pow(k, mix(0.55, 0.85, clamp(form, 0.0, 1.0)));
     float H = mix(20.0, 26.0, clamp(form, 0.0, 1.0));
-    float up = line - 0.6 - open * 2.5 * hk;
+    float up = line - 0.6 - open * mix(2.5, 8.0, clamp(form, 0.0, 1.0)) * hk;
     float lo = line + open * H * hk;
     float cov = smoothstep(-0.7, 0.7, t - up) * smoothstep(-0.7, 0.7, lo - t);
     if (cov <= 0.0) return base;
@@ -1731,15 +1731,15 @@ ${errors.join("\n")}`);
   var MOTIONS = {
     nod: {
       label: "Nod",
-      dur: 1.7,
+      dur: 0.85,
       tracks: {
-        angleY: [[0, 0], [0.32, -13], [0.62, 2], [0.95, -9], [1.3, 1], [1.7, 0]],
-        angleZ: [[0, 0], [0.4, -2], [1, -1], [1.7, 0]],
-        bodyAngleX: [[0, 0], [0.5, -1.5], [1.7, 0]],
-        eyeSmile: [[0, 0], [0.3, 0.45], [1.3, 0.45], [1.7, 0]],
-        eyeOpen: [[0, 1], [0.3, 0.72], [1.3, 0.72], [1.7, 1]],
-        mouthOpen: [[0, 0], [0.3, 0.12], [1.3, 0.12], [1.7, 0]],
-        mouthForm: [[0, 0], [0.3, -0.6], [1.7, -0.3]]
+        angleY: [[0, 0], [0.16, -52], [0.31, 8], [0.475, -36], [0.65, 4], [0.85, 0]],
+        angleZ: [[0, 0], [0.2, -2], [0.5, -1], [0.85, 0]],
+        bodyAngleX: [[0, 0], [0.25, -1.5], [0.85, 0]],
+        eyeSmile: [[0, 0], [0.15, 0.45], [0.65, 0.45], [0.85, 0]],
+        eyeOpen: [[0, 1], [0.15, 0.72], [0.65, 0.72], [0.85, 1]],
+        mouthOpen: [[0, 0], [0.15, 0.12], [0.65, 0.12], [0.85, 0]],
+        mouthForm: [[0, 0], [0.15, -0.6], [0.85, -0.3]]
       }
     },
     tilt: {
@@ -1914,12 +1914,12 @@ ${errors.join("\n")}`);
       tracks: {
         gazeX: [[0, 0], [0.25, -0.95], [1.5, -0.92], [1.8, 0.1], [2.1, 0.95], [3.4, 0.92], [3.7, 0], [5.2, 0]],
         gazeY: [[0, 0], [0.25, 0.2], [1.8, 0.32], [2.1, 0.12], [3.7, 0], [5.2, 0]],
-        angleX: [[0, 0], [0.7, -27], [1.6, -24], [2.5, 26], [3.5, 23], [4.4, 0], [5.2, 0]],
-        angleY: [[0, 0], [0.7, 5], [1.8, 7], [2.5, 5], [4.4, 0]],
-        angleZ: [[0, 0], [0.8, 7], [1.8, 0], [2.6, -7], [4.4, 0]],
-        bodyAngleX: [[0, 0], [1, -7], [2.8, 7], [4.6, 0]],
-        bodyAngleZ: [[0, 0], [1, 3], [2.8, -3], [4.6, 0]],
-        handAngle: [[0, 0], [1, -2], [2.8, 2], [4.6, 0]],
+        angleX: [[0, 0], [0.7, -54], [1.6, -48], [2.5, 52], [3.5, 46], [4.4, 0], [5.2, 0]],
+        angleY: [[0, 0], [0.7, 10], [1.8, 14], [2.5, 10], [4.4, 0]],
+        angleZ: [[0, 0], [0.8, 14], [1.8, 0], [2.6, -14], [4.4, 0]],
+        bodyAngleX: [[0, 0], [1, -14], [2.8, 14], [4.6, 0]],
+        bodyAngleZ: [[0, 0], [1, 6], [2.8, -6], [4.6, 0]],
+        handAngle: [[0, 0], [1, -4], [2.8, 4], [4.6, 0]],
         browY: [[0, 0], [0.5, 0.35], [3.6, 0.3], [4.4, 0]],
         // curious: a quick inhale, held while looking, let out at the end
         breath: [[0, 0.2], [0.6, 0.85], [3.6, 0.7], [4.6, 0], [5.2, 0.1]]
@@ -2002,6 +2002,7 @@ ${errors.join("\n")}`);
       label: "Stretch",
       dur: 6.2,
       idle: true,
+      boost: { angleX: 2.5, angleY: 2.5, angleZ: 1.6, bodyAngleX: 3, bodyAngleZ: 2.5 },
       tracks: {
         angleZ: [[0, 0], [1.3, -22], [2.3, -21], [3.8, 20], [4.8, 19], [6.2, 0]],
         angleY: [[0, 0], [1.3, 5], [2.3, 7], [3.1, -3], [3.8, 5], [4.8, 6], [6.2, 0]],
@@ -2018,6 +2019,7 @@ ${errors.join("\n")}`);
       label: "Peek",
       dur: 4.8,
       idle: true,
+      boost: { angleX: 3, angleY: 2.5, angleZ: 2.6, bodyAngleX: 1.5, bodyAngleZ: 2 },
       tracks: {
         bodyAngleX: [[0, 0], [0.9, 6], [3.4, 6], [4.4, 0]],
         bodyAngleZ: [[0, 0], [0.9, -3], [3.4, -3], [4.4, 0]],
@@ -2039,6 +2041,7 @@ ${errors.join("\n")}`);
       label: "Listen",
       dur: 5.6,
       idle: true,
+      boost: { angleX: 5, angleY: 3.5, angleZ: 3.5, bodyAngleX: 4, bodyAngleZ: 3.5 },
       tracks: {
         angleY: [[0, 0], [0.45, -5], [0.9, 2], [1.35, -5], [1.8, 2], [2.25, -5], [2.7, 2], [3.15, -5], [3.6, 2], [4.05, -4], [4.8, 0]],
         angleZ: [[0, 0], [0.9, 8], [1.8, -8], [2.7, 8], [3.6, -8], [4.6, 0]],
@@ -2059,6 +2062,7 @@ ${errors.join("\n")}`);
       label: "Tap",
       dur: 5,
       idle: true,
+      boost: { angleX: 2.4, angleY: 2.8, angleZ: 3.6, bodyAngleX: 3, bodyAngleZ: 3 },
       tracks: {
         gazeX: [[0, 0], [0.3, -0.6], [2.2, -0.5], [2.5, -0.1], [2.8, -0.6], [4.2, -0.5], [4.7, 0]],
         gazeY: [[0, 0], [0.3, 0.55], [4.2, 0.5], [4.7, 0]],
@@ -2093,6 +2097,7 @@ ${errors.join("\n")}`);
       label: "Read script",
       dur: 2.6,
       idle: true,
+      boost: { angleY: 3, angleZ: 4, bodyAngleX: 2, bodyAngleZ: 2 },
       tracks: {
         // a quick look down at the notes on the desk and back to the camera
         gazeY: [[0, 0], [0.2, -0.85], [1.5, -0.8], [1.75, 0], [2.6, 0]],
@@ -2107,6 +2112,7 @@ ${errors.join("\n")}`);
       label: "Fidget",
       dur: 6.4,
       idle: true,
+      boost: { angleX: 2.3, angleY: 3, angleZ: 3.5, bodyAngleX: 2, bodyAngleZ: 2 },
       tracks: {
         // shifts her weight, checks the viewer, looks away, shifts back
         bodyAngleZ: [[0, 0], [0.9, 5], [2.4, 4], [3.3, -5], [5.2, -4], [6.4, 0]],
@@ -2129,6 +2135,7 @@ ${errors.join("\n")}`);
       label: "Daydream",
       dur: 7.4,
       idle: true,
+      boost: { angleX: 2.8, angleY: 3, angleZ: 2.6, bodyAngleX: 2, bodyAngleZ: 2.4 },
       tracks: {
         // gaze drifts up and away, breaths get slow and long, one slow blink
         gazeX: [[0, 0], [1.4, -0.55], [4.8, -0.6], [5.6, 0.1], [7, 0]],
@@ -2575,7 +2582,7 @@ ${errors.join("\n")}`);
         } else {
           M = {};
           for (const [id, keys2] of Object.entries(def.tracks))
-            M[id] = sampleTrack(keys2, this.play.t) * (def.idle && IDLE_SCALED.test(id) ? IDLE_GAIN.amp : 1);
+            M[id] = sampleTrack(keys2, this.play.t) * (def.idle && IDLE_SCALED.test(id) ? IDLE_GAIN.amp * (def.boost?.[id] ?? 1) : 1);
           mw = sstep(0, 0.15, this.play.t) * (1 - sstep(def.dur - 0.25, def.dur, this.play.t));
           for (const [id, v] of Object.entries(M)) {
             if (ADDITIVE.has(id)) T[id] += v;
@@ -2688,11 +2695,14 @@ ${errors.join("\n")}`);
     halfLidded: "jito",
     angry: "angryTalk",
     sad: "sadTalk",
-    wink: "wink"
+    wink: "wink",
+    happyTalk: "happyTalk",
+    relaxedTalk: "relaxedTalk",
+    surprisedTalk: "surprisedTalk"
   };
   var POSE = { sad: { pitch: -6, gy: -0.45 } };
   var clamp3 = (v, a, b) => Math.max(a, Math.min(b, v));
-  var NEUTRAL = Object.freeze({ eyeOpen: 1, eyeOpenL: 1, eyeSmile: 0, eyeSmileL: 0, blush: 0, browY: 0, browAngle: 0, mouthOpen: 0, gx: 0, gy: 0, pitch: 0 });
+  var NEUTRAL = Object.freeze({ eyeOpen: 1, eyeOpenL: 1, eyeSmile: 0, eyeSmileL: 0, blush: 0, browY: 0, browAngle: 0, mouthOpen: 0, mouthForm: 0, gx: 0, gy: 0, pitch: 0 });
   function overlayTarget(name) {
     const E = EXPRESSIONS[OVERLAY_EXPRESSIONS[name]]?.p ?? {}, pose = POSE[name] ?? {};
     return {
@@ -2704,6 +2714,7 @@ ${errors.join("\n")}`);
       browY: E.browY ?? 0,
       browAngle: E.browAngle ?? 0,
       mouthOpen: E.mouthOpen ?? 0,
+      mouthForm: E.mouthForm ?? 0,
       gx: E.glance?.[0] ?? 0,
       gy: pose.gy ?? E.glance?.[1] ?? 0,
       pitch: pose.pitch ?? 0
@@ -2719,9 +2730,11 @@ ${errors.join("\n")}`);
     out.browY = clamp3((P.browY ?? 0) + m.browY, -1, 1);
     out.browAngle = clamp3((P.browAngle ?? 0) + m.browAngle, -1, 1);
     out.mouthOpen = Math.max(P.mouthOpen ?? 0, m.mouthOpen);
+    out.mouthForm = clamp3((P.mouthForm ?? 0) + m.mouthForm, -1, 1);
     out.gazeX = clamp3((P.gazeX ?? 0) + m.gx, -1, 1);
     out.gazeY = clamp3((P.gazeY ?? 0) + m.gy, -1, 1);
-    out.angleY = clamp3((P.angleY ?? 0) + m.pitch, -30, 30);
+    // nod peaks at +/-52; the overlay must not clip it
+    out.angleY = clamp3((P.angleY ?? 0) + m.pitch, -60, 60);
     return out;
   }
   var ExpressionOverlay = class {

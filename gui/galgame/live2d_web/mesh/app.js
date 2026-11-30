@@ -43,7 +43,7 @@
   let lastAction = -Infinity;
   let motionBusyUntil = 0;
   let motionPriority = 0;
-  const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh"];
+  const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh", "stretch"];
   const IDLE_ROTATE_MS = 18000;
   // 闲置 25 分钟打一次瞌睡。用独立的“用户交互”时间戳，避免自动轮播刷新 lastInteraction
   // 后永不触发；鼠标移动、点击、说话/思考状态变化才算交互。
@@ -59,6 +59,25 @@
   // 踮脚尖：由 setEditorView(panY) 驱动整体上抬/落下，tiptoeUntil 到期后归零。
   let tiptoeUntil = 0;
   let tiptoeStart = 0;
+  // 参数级组合表情：不改 vendor，逐帧用 setParameters 覆盖，到期后自动释放。
+  const POSE_MS = 5000;
+  const POSES = {
+    wronged: { eyeLOpen: 0.8, eyeROpen: 0.8, browAngle: -0.8, mouthForm: 0.3, mouthOpen: 0.06, angleY: -3 },
+    smug: { eyeLOpen: 0.85, eyeROpen: 0.85, eyeSmile: 0.55, browY: 0.35, angleY: 7, bodyAngleX: -1.5 },
+    sleepy: { eyeLOpen: 0.5, eyeROpen: 0.5, angleY: -10, mouthOpen: 0.18, browY: -0.2 },
+    shysmile: { eyeLOpen: 0.8, eyeROpen: 0.8, eyeSmile: 0.5, blush: 0.85, browY: 0.1 },
+  };
+  let poseUntil = 0;
+  let poseParams = null;
+  // 近身直视：光标进入角色 120px 内时抬头、微张嘴。
+  let trackingNear = false;
+  // 「别走」：快速离开跟随范围时朝最后方向看 1.6s 并微张嘴。
+  const PLEAD_MS = 1600;
+  let pleadUntil = 0, pleadX = 0, pleadY = 0;
+  let lastTrackMag = 0, lastTrackX = 0, lastTrackY = 0;
+  // 长按摸头：petMix 渐入渐出，避免和表情计时那套混在一起。
+  let petting = false;
+  let petMix = 0;
   const TIPTOE_MS = 2600;
   const TIPTOE_LIFTS = 3;     // 踮三下
   const TIPTOE_PX = 14;       // 每下上抬像素（画布 CSS 像素）
@@ -88,8 +107,8 @@
     smile: "smile", happy: "smile",
     sad: "sad", angry: "angry",
     surprised: "surprise", surprise: "surprise",
-    shy: "shy", jito: "halfLidded", halfLidded: "halfLidded", wink: "wink",
-    winkl: "winkL",
+    shy: "shy", jito: "halfLidded", halflidded: "halfLidded", wink: "wink",
+    happytalk: "happyTalk", relaxtalk: "relaxedTalk", surprisedtalk: "surprisedTalk",
   };
   // key 一律小写；带 Action 后缀的别名用于把「有同名表情的动作」区分开。
   // shy / wink 既是表情也是动作，菜单里分别用 shyaction / winkaction 触发动作。
@@ -100,12 +119,16 @@
     greet: "greet", surpriseaction: "surprise", tiptoe: "tiptoe",
     lookaround: "lookAround", glance: "glance", sway: "sway",
     sigh: "sigh", doze: "doze",
+    stretch: "stretch", lean: "lean", hum: "hum", readnote: "readNote",
+    waiting: "waiting", spaceout: "spaceOut", tapping: "tap",
   };
   // 用户动作可打断自动动作，回复预览不打断正在播放的用户动作。
   const motionMs = {
-    nod: 1700, no: 1900, think: 3600, tilt: 2600, giggle: 2200,
+    nod: 850, no: 1900, think: 3600, tilt: 2600, giggle: 2200,
     wink: 2000, winkL: 2000, shy: 3200, greet: 2600, surprise: 2000, tiptoe: 2600,
     lookAround: 5200, glance: 4600, sway: 4600, sigh: 5600, doze: 7200,
+    stretch: 6200, lean: 4800, hum: 5600, readnote: 2600,
+    waiting: 6400, spaceout: 7400, tapping: 5000,
   };
   // 动作配一层表情：单张立绘对手部不敏感，眉眼/腮红才是主要观感来源。
   const actionExpression = {
@@ -150,6 +173,19 @@
       if (avatar && typeof avatar.play === "function") avatar.play("surprise");
     }
 
+    // 除组合表情本身外，任何新反应都让位给新状态，避免 5s 的覆盖脸和动作打架。
+    if (!POSES[key]) {
+      poseUntil = 0;
+      poseParams = null;
+    }
+    if (POSES[key]) {
+      poseParams = POSES[key];
+      poseUntil = now + POSE_MS;
+      expression = "neutral";
+      expressionUntil = 0;
+      blushUntil = 0;
+      return true;
+    }
     if (key === "blush") {
       blushUntil = now + 2600;
       return true;
@@ -161,12 +197,10 @@
       expressionUntil = now + 3200;
       return true;
     }
-    // 踮脚尖：启动上抬位移时间窗，动作走常规 actionMap 播放。
-    // 保留原「点击大腿→半睁眼脸红」效果，叠加在踮脚上。
+    // 踮脚尖：启动上抬位移时间窗，动作走常规 actionMap 播放；只半睁眼，不脸红。
     if (key === "tiptoe") {
       tiptoeStart = now;
       tiptoeUntil = now + TIPTOE_MS;
-      blushUntil = now + TIPTOE_MS;
       expression = "halfLidded";
       expressionUntil = now + TIPTOE_MS;
     }
@@ -188,12 +222,39 @@
     return false;
   }
 
-  function setTracking(x, y) {
-    const nextX = Math.max(-1, Math.min(1, Number(x) || 0));
-    const nextY = Math.max(-1, Math.min(1, Number(y) || 0));
-    if (Math.abs(nextX - tracking.x) > 0.005 || Math.abs(nextY - tracking.y) > 0.005) {
+
+  function setPetting(on) {
+    petting = Boolean(on);
+    if (petting) {
       lastInteraction = performance.now();
       lastUserInteraction = lastInteraction;
+    }
+    // 瞌睡中摸头直接唤醒，避免闭着眼持续半分钟。
+    if (petting && performance.now() < dozeUntil) {
+      dozeUntil = 0;
+      if (avatar && typeof avatar.play === "function") avatar.play("surprise");
+    }
+  }
+
+  function setTracking(x, y, near, active, leave) {
+    const nextX = Math.max(-1, Math.min(1, Number(x) || 0));
+    const nextY = Math.max(-1, Math.min(1, Number(y) || 0));
+    const at = performance.now();
+    const mag = Math.hypot(nextX, nextY);
+    // 宿主判定为「快速离开」时回头看一眼并微张嘴；方向取最后一个仍在范围内的采样。
+    if (active !== false && leave) {
+      pleadUntil = at + PLEAD_MS;
+      const dist = Math.max(0.001, lastTrackMag);
+      pleadX = Math.max(-1, Math.min(1, lastTrackX / dist));
+      pleadY = Math.max(-1, Math.min(1, lastTrackY / dist));
+    }
+    lastTrackMag = mag;
+    lastTrackX = nextX;
+    lastTrackY = nextY;
+    trackingNear = Boolean(near);
+    if (Math.abs(nextX - tracking.x) > 0.005 || Math.abs(nextY - tracking.y) > 0.005) {
+      lastInteraction = at;
+      lastUserInteraction = at;
     }
     tracking.x = nextX;
     tracking.y = nextY;
@@ -534,6 +595,8 @@
     if (!ready || disposed || !avatar) return;
     if (typeof avatar.setSpeaking === "function") avatar.setSpeaking(state === "talking");
     if (!visible) {
+      petting = false;
+      petMix = 0;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       stopMaskSampling();
       disableFace(true);
@@ -618,6 +681,7 @@
     setFace: setFace,
     setFaceDelegate: setFaceDelegate,
     setAutoRotate: setAutoRotate,
+    setPetting: setPetting,
     // 宿主缩放窗口后会立刻索取一帧 mask，避免"尺寸已变、mask 还是旧的"空窗期。
     maskNow: function () { startMaskSampling(true); },
     diagnostics: diagnostics,
@@ -634,12 +698,13 @@
       try {
         if (data.type === "react") api.react(String(data.name || ""), Number(data.priority) || 1);
         else if (data.type === "speech") api.setSpeech(String(data.text || ""));
-        else if (data.type === "tracking") api.setTracking(Number(data.x) || 0, Number(data.y) || 0);
+        else if (data.type === "tracking") api.setTracking(Number(data.x) || 0, Number(data.y) || 0, Boolean(data.near), data.active !== false, Boolean(data.leave));
         else if (data.type === "thinking") api.setThinking(Boolean(data.active));
         else if (data.type === "state") api.setState(String(data.state || "idle"), Boolean(data.visible));
         else if (data.type === "face") api.setFace(Boolean(data.active));
         else if (data.type === "face-delegate") api.setFaceDelegate(String(data.value || "cpu"));
         else if (data.type === "auto-rotate") api.setAutoRotate(Boolean(data.active));
+        else if (data.type === "petting") api.setPetting(Boolean(data.active));
         else if (data.type === "mask-now" && typeof api.maskNow === "function") api.maskNow();
         else if (data.type === "dispose") api.dispose();
       } catch (error) {
@@ -672,7 +737,9 @@
       const dt = Math.min(0.1, elapsed / 1000);
       time += dt;
 
-      if (expression !== "neutral" && now > expressionUntil) expression = "neutral";
+      // 说话期间表情保持到本轮结束（情绪说话脸不会在句中被 4.5s 定时清掉）。
+      const holdExpression = state === "talking";
+      if (expression !== "neutral" && !holdExpression && now > expressionUntil) expression = "neutral";
       const effective = expression;
       if (effective !== lastAppliedExpression && typeof avatar.setExpression === "function") {
         avatar.setExpression(effective);
@@ -719,7 +786,42 @@
       // 摄像头追踪优先于鼠标视线；weight 负责淡入淡出，避免开关瞬间抽搐。
       const faceWeight = updateFaceWeight(now, dt);
       const faceActive = faceWeight > 0.001;
-      const params = { ...controls, blush };
+      const extra = {};
+      let extraActive = false;
+      // 「别走」：短暂朝离开方向看，张嘴。
+      if (now < pleadUntil) {
+        const k = (pleadUntil - now) / PLEAD_MS;
+        extra.gazeX = pleadX * k;
+        extra.gazeY = pleadY * k;
+        extra.mouthOpen = 0.16 * k;
+        extra.angleY = controls.angleY + 3 * k;
+        extraActive = true;
+      }
+      // 近身：抬头直视 + 微张嘴。
+      if (trackingNear) {
+        extra.angleY = (extra.angleY ?? controls.angleY) + 6;
+        extra.mouthOpen = Math.max(extra.mouthOpen ?? 0, 0.12);
+        extraActive = true;
+      }
+      if (now < poseUntil && poseParams) {
+        Object.assign(extra, poseParams);
+        extraActive = true;
+      }
+      // 摸头：与说话/瞌睡互斥，眼睛半闭、腮红渐入、呼吸加快。
+      const petAllowed = petting && state !== "talking" && !document.hidden && now >= dozeUntil;
+      petMix += ((petAllowed ? 1 : 0) - petMix) * (1 - Math.exp(-dt * (petAllowed ? 5 : 3)));
+      if (petMix > 0.01) {
+        const fastBreath = 0.5 + 0.5 * Math.sin(now / 1800 * Math.PI * 2);
+        extra.eyeLOpen = 1 - 0.45 * petMix;
+        extra.eyeROpen = 1 - 0.45 * petMix;
+        extra.eyeSmile = Math.max(extra.eyeSmile ?? 0, 0.9 * petMix);
+        extra.blush = Math.max(extra.blush ?? 0, 0.65 * petMix);
+        extra.browY = Math.max(extra.browY ?? 0, 0.15 * petMix);
+        extra.mouthForm = (extra.mouthForm ?? 0) - 0.3 * petMix;
+        extra.breath = (1 - petMix) * 0.45 + petMix * (0.25 + 0.6 * fastBreath);
+        extraActive = true;
+      }
+      const params = { ...controls, blush, ...extra };
       if (faceActive) {
         const blend = faceWeight * faceWeight * (3 - 2 * faceWeight);
         for (const key of Object.keys(face.out)) {
@@ -727,7 +829,7 @@
           params[key] = base + (face.out[key] - base) * blend;
         }
       }
-      if (hasTracking || faceActive || (overrideApplied && !settled)) {
+      if (hasTracking || faceActive || extraActive || (overrideApplied && !settled)) {
         avatar.setParameters(params);
         overrideApplied = true;
         lastBlush = blush;

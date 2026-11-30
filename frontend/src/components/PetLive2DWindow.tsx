@@ -22,14 +22,27 @@ function windowDevicePixelRatio(): number {
   return typeof dpr === "number" && dpr > 0 ? dpr : 1;
 }
 
-const REACTIONS: Array<[string, string]> = [
+const GESTURE_REACTIONS: Array<[string, string]> = [
   ["点头", "nod"], ["摇头", "shake"], ["摸摸头", "headpat"], ["歪头", "tilt"],
   ["轻笑", "giggle"], ["打招呼", "greet"], ["眨左眼", "winklaction"], ["眨右眼", "winkaction"],
   ["害羞（动作）", "shyaction"], ["惊讶（动作）", "surpriseaction"],
+];
+const IDLE_REACTIONS: Array<[string, string]> = [
   ["左右张望", "lookaround"], ["侧瞥", "glance"], ["轻轻摇晃", "sway"],
   ["踮脚尖", "tiptoe"], ["叹气", "sigh"], ["打瞌睡", "doze"],
+  ["伸懒腰", "stretch"], ["凑近看看", "lean"], ["哼歌", "hum"],
+  ["低头轻敲", "tapping"], ["原地等待", "waiting"], ["低头看稿", "readnote"], ["发呆", "spaceout"],
+];
+const EXPRESSION_REACTIONS: Array<[string, string]> = [
   ["微笑", "smile"], ["眨眼表情", "wink"], ["害羞表情", "shy"], ["半眯眼", "halfLidded"],
   ["难过", "sad"], ["生气", "angry"], ["惊讶", "surprised"], ["恢复自然", "normal"],
+];
+const TALK_EXPRESSION_REACTIONS: Array<[string, string]> = [
+  ["开心说话", "happytalk"], ["放松说话", "relaxtalk"], ["惊讶说话", "surprisedtalk"],
+];
+// 参数级组合表情（app.js 逐帧 setParameters 覆盖，不经 vendor 表情表）。
+const POSE_REACTIONS: Array<[string, string]> = [
+  ["委屈", "wronged"], ["得意", "smug"], ["困困", "sleepy"], ["害羞笑", "shysmile"],
 ];
 
 // 聊天窗把情绪名称和动作状态一起发来；表情只做映射，不再走 pet/behavior 二次解释。
@@ -43,6 +56,14 @@ const EMOTION_ACTIONS: Record<string, string> = {
   害羞: "shyaction", 撒娇: "shyaction", 疲惫: "doze", 疑惑: "lookaround",
 };
 const STATE_REACTIONS: Record<string, string> = { happy: "smile", think: "halfLidded", sleep: "halfLidded" };
+// 说话期间改用「说话表情」：眼保持半开、嘴型带情绪，比闭眼笑更适合整句流式输出。
+// 没有专属说话脸的用放松脸兜底；生气/伤心复用已有的 angryTalk/sadTalk。
+const EMOTION_TALK_REACTIONS: Record<string, string> = {
+  开心: "happytalk", 害羞: "happytalk", 撒娇: "happytalk",
+  生气: "angry", 伤心: "sad", 惊讶: "surprisedtalk",
+  疑惑: "relaxtalk", 疲惫: "relaxtalk", 默认: "relaxtalk",
+};
+const STATE_TALK_REACTIONS: Record<string, string> = { happy: "happytalk", think: "relaxtalk", sleep: "relaxtalk" };
 
 // 点击头部（头顶/头发区域）随机触发：歪头 / 摇头 / 微笑 / 单眨眼。
 // 单眨眼再随机左右两只眼睛，与「点具体某只眼睛眨那只」并存。
@@ -63,6 +84,8 @@ export function PetLive2DWindow() {
   const draggingRef = useRef(false);
   const pressRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const lastClickRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  const clickTimesRef = useRef<number[]>([]);
+  const talkExpressionRef = useRef("");
   const lastInteractionRef = useRef(0);
   const readyRef = useRef(false);
   const speakingRef = useRef(false);
@@ -75,7 +98,10 @@ export function PetLive2DWindow() {
   const autoRotateRef = useRef(true);
   const previewUntilRef = useRef(0);
   const previewTimerRef = useRef<number | null>(null);
-  const lastTrackingRef = useRef({ x: 0, y: 0 });
+  const lastTrackingRef = useRef({ x: 0, y: 0, near: false });
+  const lastCursorRef = useRef<{ x: number; y: number; at: number; nearby: boolean } | null>(null);
+  const petTimerRef = useRef<number | null>(null);
+  const pettingRef = useRef(false);
   const readyTimerRef = useRef<number | null>(null);
   const lastMovedRef = useRef(0);
   const positionedRef = useRef(false);
@@ -103,6 +129,17 @@ export function PetLive2DWindow() {
   const sendToPlayer = useCallback((message: PlayerMessage) => {
     iframeRef.current?.contentWindow?.postMessage({ source: "lianxin-live2d-host", ...message }, "*");
   }, []);
+
+  const stopPetting = useCallback(() => {
+    if (petTimerRef.current !== null) {
+      clearTimeout(petTimerRef.current);
+      petTimerRef.current = null;
+    }
+    if (pettingRef.current) {
+      pettingRef.current = false;
+      sendToPlayer({ type: "petting", active: false });
+    }
+  }, [sendToPlayer]);
 
   const updateTalking = useCallback(() => {
     const talking = speakingRef.current || streamingRef.current || Date.now() < previewUntilRef.current;
@@ -274,7 +311,7 @@ export function PetLive2DWindow() {
     }).then((unlisten) => { if (disposed) unlisten(); else movedUnlisten = unlisten; }).catch(() => undefined);
     window.outerPosition().then((position) => { originRef.current = { x: position.x, y: position.y }; }).catch(() => undefined);
     return () => { disposed = true; movedUnlisten?.(); };
-  }, [emitMoved]);
+  }, [emitMoved, sendToPlayer]);
 
   useEffect(() => {
     let disposed = false;
@@ -289,9 +326,10 @@ export function PetLive2DWindow() {
         const frame = iframeRef.current;
         if (!frame || !readyRef.current) return;
         if (!visibleRef.current || !trackingEnabledRef.current || draggingRef.current) {
-          if (lastTrackingRef.current.x !== 0 || lastTrackingRef.current.y !== 0) {
-            lastTrackingRef.current = { x: 0, y: 0 };
-            sendToPlayer({ type: "tracking", x: 0, y: 0 });
+          lastCursorRef.current = null;
+          if (lastTrackingRef.current.x !== 0 || lastTrackingRef.current.y !== 0 || lastTrackingRef.current.near) {
+            lastTrackingRef.current = { x: 0, y: 0, near: false };
+            sendToPlayer({ type: "tracking", x: 0, y: 0, near: false, active: false });
           }
           return;
         }
@@ -306,11 +344,23 @@ export function PetLive2DWindow() {
         const y = (cursor.y - origin.y) / scaleFactorRef.current;
         const { width, height } = layoutRef.current;
         const nearby = x > -420 && x < width + 420 && y > -420 && y < height + 420;
+        // 快速离开：上一帧还在范围内、这一帧出界且速度 >1500px/s（“别走”）。
+        const at = Date.now();
+        const previousCursor = lastCursorRef.current;
+        const moved = previousCursor ? Math.hypot(x - previousCursor.x, y - previousCursor.y) : 0;
+        const speed = previousCursor ? moved / Math.max(1, at - previousCursor.at) * 1000 : 0;
+        const fastLeave = Boolean(previousCursor?.nearby) && !nearby && speed > 1500;
+        lastCursorRef.current = { x, y, at, nearby };
+        // 近身：光标距窗口边缘 120px 以内；app.js 用它抬头直视并微张嘴。
+        const edgeX = Math.max(-x, 0, x - width);
+        const edgeY = Math.max(-y, 0, y - height);
+        const near = Math.hypot(edgeX, edgeY) <= 120;
         const nextX = nearby ? Math.max(-1, Math.min(1, (x - width / 2) / Math.max(1, width * 0.62))) : 0;
         const nextY = nearby ? Math.max(-1, Math.min(1, (height * 0.30 - y) / Math.max(1, height * 0.55))) : 0;
-        if (Math.abs(nextX - lastTrackingRef.current.x) > 0.005 || Math.abs(nextY - lastTrackingRef.current.y) > 0.005) {
-          lastTrackingRef.current = { x: nextX, y: nextY };
-          sendToPlayer({ type: "tracking", x: nextX, y: nextY });
+        const previous = lastTrackingRef.current;
+        if (Math.abs(nextX - previous.x) > 0.005 || Math.abs(nextY - previous.y) > 0.005 || near !== previous.near) {
+          lastTrackingRef.current = { x: nextX, y: nextY, near };
+          sendToPlayer({ type: "tracking", x: nextX, y: nextY, near, active: true, leave: fastLeave });
         }
       } catch {
         // Cursor lookups are best-effort.
@@ -431,6 +481,10 @@ export function PetLive2DWindow() {
         if (speakingRef.current) {
           thinkingRef.current = false;
           sendToPlayer({ type: "thinking", active: false });
+          // 打字结束到 TTS 开始之间可能有一小段 idle，这里补回本轮说话脸。
+          if (talkExpressionRef.current) {
+            sendToPlayer({ type: "react", name: talkExpressionRef.current, priority: 1 });
+          }
         }
         updateTalking();
       } else if (payload.kind === "streaming") {
@@ -444,11 +498,18 @@ export function PetLive2DWindow() {
         }
         updateTalking();
       } else if (payload.kind === "emotion" || payload.kind === "base") {
-        const name = (payload.emotion && EMOTION_REACTIONS[payload.emotion])
-          || (payload.state && STATE_REACTIONS[payload.state]);
-        if (name) sendToPlayer({ type: "react", name, priority: 1 });
+        const talking = streamingRef.current || speakingRef.current;
+        const talkName = (payload.emotion && EMOTION_TALK_REACTIONS[payload.emotion])
+          || (payload.state && STATE_TALK_REACTIONS[payload.state]) || "";
+        const name = talking
+          ? talkName
+          : (payload.emotion && EMOTION_REACTIONS[payload.emotion])
+            || (payload.state && STATE_REACTIONS[payload.state]);
+        talkExpressionRef.current = talking ? talkName : "";
+        // 先发动作再发表情：动作自带的配套表情（如 giggle→smile）不能盖掉说话脸。
         const action = payload.emotion && EMOTION_ACTIONS[payload.emotion];
         if (action) sendToPlayer({ type: "react", name: action, priority: 1 });
+        if (name) sendToPlayer({ type: "react", name, priority: 1 });
       }
     }));
     add(listen<{ text?: string }>("pet-preview", (event) => {
@@ -461,13 +522,14 @@ export function PetLive2DWindow() {
     }));
     add(listen("pet-exit", () => { void windowRef.current.destroy(); }));
     add(listen<{ visible?: boolean }>("pet-set-visible", (event) => {
+      if (!event.payload?.visible) { stopPetting(); draggingRef.current = false; }
       const window = windowRef.current;
       if (event.payload?.visible) void window.show().catch(() => undefined);
       else void window.hide().catch(() => undefined);
     }));
     add(listen("pet-settings-updated", () => { setWheelScale(null); void loadSettings(); }));
     return () => { disposed = true; unlisteners.forEach((unlisten) => unlisten()); };
-  }, [loadSettings, sendToPlayer, startPreview, updateTalking]);
+  }, [loadSettings, sendToPlayer, startPreview, updateTalking, stopPetting]);
 
   useEffect(() => {
     const window = windowRef.current;
@@ -493,15 +555,19 @@ export function PetLive2DWindow() {
 
   const showMenu = async () => {
     const item = ([label, name]: [string, string]) => MenuItem.new({ text: label, action: () => reaction(name) });
-    const gestureItems = await Promise.all(REACTIONS.slice(0, 9).map(item));
-    const idleItems = await Promise.all(REACTIONS.slice(9, 14).map(item));
-    const expressionItems = await Promise.all(REACTIONS.slice(14).map(item));
+    const gestureItems = await Promise.all(GESTURE_REACTIONS.map(item));
+    const idleItems = await Promise.all(IDLE_REACTIONS.map(item));
+    const expressionItems = await Promise.all(EXPRESSION_REACTIONS.map(item));
+    const talkItems = await Promise.all(TALK_EXPRESSION_REACTIONS.map(item));
+    const poseItems = await Promise.all(POSE_REACTIONS.map(item));
     const reactionMenu = await Submenu.new({
       text: "互动动作与表情",
       items: [
         await Submenu.new({ text: "主动作", items: gestureItems }),
         await Submenu.new({ text: "待机动作", items: idleItems }),
         await Submenu.new({ text: "表情", items: expressionItems }),
+        await Submenu.new({ text: "说话表情", items: talkItems }),
+        await Submenu.new({ text: "组合表情", items: poseItems }),
       ],
     });
     const tracking = await CheckMenuItem.new({
@@ -615,10 +681,26 @@ export function PetLive2DWindow() {
     return !!hit && hit.ry >= 0.72 && hit.ry <= 0.87 && hit.rx >= 0.43 && hit.rx <= 0.59;
   };
 
+  // 腰侧（胸腹外侧到胯部）：伸懒腰。比中间脸红区更靠外，避免抢走胸腹点击。
+  const isStretchClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.63 && hit.ry <= 0.80
+      && ((hit.rx >= 0.17 && hit.rx <= 0.36) || (hit.rx >= 0.58 && hit.rx <= 0.77));
+  };
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button === 0) {
       pressRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
       draggingRef.current = false;
+      // 按住头顶/头发 600ms 进入摸头状态；移动超过 4px 会按拖动取消。
+      const hit = normalizedHit(event.clientX, event.clientY);
+      if (hit && hit.ry <= 0.23) {
+        petTimerRef.current = window.setTimeout(() => {
+          petTimerRef.current = null;
+          pettingRef.current = true;
+          sendToPlayer({ type: "petting", active: true });
+        }, 600);
+      }
     } else if (event.button === 1) {
       event.preventDefault();
       void showMenu();
@@ -630,15 +712,21 @@ export function PetLive2DWindow() {
     if (!press) return;
     if (!draggingRef.current && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) {
       draggingRef.current = true;
-      void windowRef.current.startDragging().catch(() => undefined);
       setTimeout(() => { draggingRef.current = false; }, 1500);
+      stopPetting();
+      // 拖拽只用 tilt：surprise 会开 A 型嘴，拖拽时不开嘴。
+      reaction("tilt");
+      void windowRef.current.startDragging().catch(() => undefined);
     }
   };
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const press = pressRef.current;
+    const wasPetting = pettingRef.current;
+    const wasDragging = draggingRef.current;
     pressRef.current = null;
-    if (!press || draggingRef.current || event.button !== 0) {
+    stopPetting();
+    if (!press || wasDragging || event.button !== 0 || wasPetting) {
       draggingRef.current = false;
       return;
     }
@@ -646,15 +734,33 @@ export function PetLive2DWindow() {
     const distance = Math.hypot(event.clientX - press.x, event.clientY - press.y);
     if (elapsed < 800 && distance <= 4) {
       const now = Date.now();
+      // 快速连戳：2.5s 内第 4 下直接生气，不受 800ms 单击冷却限制。
+      const taps = clickTimesRef.current.filter((at) => now - at <= 2500);
+      taps.push(now);
+      clickTimesRef.current = taps;
+      if (taps.length >= 4) {
+        clickTimesRef.current = [];
+        lastClickRef.current = null;
+        lastInteractionRef.current = now;
+        draggingRef.current = false;
+        reaction("angry", 3);
+        reaction("shake", 3);
+        return;
+      }
       const prev = lastClickRef.current;
-      // 双击识别放在单击冷却之前：两次点击 ≤350ms 且位移 ≤20px 即视为打招呼。
-      // 高优先级（priority=3）可打断第一次单击刚触发的动作。
+      // 双击按部位区分；priority=3 可打断第一次单击刚触发的动作。
       const isDouble = !!prev && now - prev.at <= 350
         && Math.hypot(event.clientX - prev.x, event.clientY - prev.y) <= 20;
       if (isDouble) {
         lastClickRef.current = null;
         lastInteractionRef.current = now;
-        reaction("greet", 3);
+        if (isLeftEyeClick(event.clientX, event.clientY)) reaction("winklaction", 3);
+        else if (isRightEyeClick(event.clientX, event.clientY)) reaction("winkaction", 3);
+        else if (isEarClick(event.clientX, event.clientY)) reaction("shyaction", 3);
+        else if (isMouthClick(event.clientX, event.clientY)) reaction("surpriseaction", 3);
+        else if (isBlushClick(event.clientX, event.clientY)) reaction("halfblush", 3);
+        else if (event.clientY < layoutRef.current.height * 0.38) reaction("headpat", 3);
+        else reaction("giggle", 3);
       } else if (now - lastInteractionRef.current >= 800) {
         lastClickRef.current = { x: event.clientX, y: event.clientY, at: now };
         lastInteractionRef.current = now;
@@ -663,6 +769,7 @@ export function PetLive2DWindow() {
         else if (isLeftEyeClick(event.clientX, event.clientY)) reaction("winklaction");
         else if (isRightEyeClick(event.clientX, event.clientY)) reaction("winkaction");
         else if (isMouthClick(event.clientX, event.clientY)) reaction("surpriseaction");
+        else if (isStretchClick(event.clientX, event.clientY)) reaction("stretch");
         else if (isBlushClick(event.clientX, event.clientY)) reaction("blush");
         else if (event.clientY < layoutRef.current.height * 0.38) {
           // 头部（头顶/头发，未命中五官）：随机歪头/摇头/微笑/单眨眼。
@@ -686,7 +793,7 @@ export function PetLive2DWindow() {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={() => { pressRef.current = null; draggingRef.current = false; }}
+      onPointerCancel={() => { pressRef.current = null; draggingRef.current = false; stopPetting(); }}
       onContextMenu={(event) => { event.preventDefault(); void emit("pet-toggle-chat"); }}
       onWheel={onWheel}
     >
