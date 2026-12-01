@@ -1,7 +1,5 @@
 {
   "player": "mesh",
-  "model": "model/v14___Layout.model3.json",
-  "core": "live2dcubismcore.min.js",
   "mesh": {
     "avatar": "mesh/lianxin-yxavatar",
     "rig": "rig.json",

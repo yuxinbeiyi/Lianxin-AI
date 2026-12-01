@@ -129,6 +129,8 @@
   const BUBBLE_NAMES = [
     "dots", "heart", "alert", "question", "rage", "sweat", "zzz", "sparkle", "scribble",
   ];
+  // 思考气泡是独立 GIF：思考期间常驻循环，不参与九张符号气泡的定时轮播。
+  const THINKING_BUBBLE = "thinking";
   const bubblePreloads = [];
   let bubbleEnabled = true;
   let bubbleName = "";
@@ -217,18 +219,27 @@
   function showBubble(name, durationMs) {
     if (!bubbleEl || !bubbleEnabled || disposed) return false;
     const key = String(name || "").toLowerCase();
-    if (BUBBLE_NAMES.indexOf(key) < 0) return false;
+    const isThinking = key === THINKING_BUBBLE;
+    // 思考中只允许思考气泡占据头顶，普通符号气泡不能顶掉它。
+    if (thinking && !isThinking) return false;
+    if (!isThinking && BUBBLE_NAMES.indexOf(key) < 0) return false;
+    const sameBubble = bubbleName === key && bubbleEl.classList.contains("show");
     if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
     bubbleName = key;
-    bubbleUntil = performance.now() + Math.max(600, Number(durationMs) || BUBBLE_MS);
-    bubbleEl.src = BUBBLE_ROOT + key + ".png";
+    // 思考气泡常驻，不设自动隐藏定时器；GIF 由浏览器循环播放。
+    bubbleUntil = isThinking ? 0 : performance.now() + Math.max(600, Number(durationMs) || BUBBLE_MS);
+    const src = BUBBLE_ROOT + key + (isThinking ? ".gif" : ".png");
+    // 同一个气泡续时不要重设 src，否则思考 GIF 会被打断从头播放。
+    if (!sameBubble) bubbleEl.src = src;
     bubbleEl.classList.add("show");
-    bubbleTimer = setTimeout(function () {
-      bubbleTimer = null;
-      if (bubbleEl) bubbleEl.classList.remove("show");
-      bubbleName = "";
-      bubbleUntil = 0;
-    }, bubbleUntil - performance.now());
+    if (!isThinking) {
+      bubbleTimer = setTimeout(function () {
+        bubbleTimer = null;
+        if (bubbleEl) bubbleEl.classList.remove("show");
+        bubbleName = "";
+        bubbleUntil = 0;
+      }, bubbleUntil - performance.now());
+    }
     return true;
   }
 
@@ -242,6 +253,7 @@
   function setBubbles(active) {
     bubbleEnabled = Boolean(active);
     if (!bubbleEnabled) hideBubble();
+    else if (thinking && bubbleName !== THINKING_BUBBLE) showBubble(THINKING_BUBBLE);
     return bubbleEnabled;
   }
 
@@ -643,8 +655,16 @@
   }
 
   function setThinking(active) {
+    const wasThinking = thinking;
     thinking = Boolean(active);
-    if (thinking) { lastInteraction = performance.now(); lastUserInteraction = lastInteraction; }
+    if (thinking) {
+      lastInteraction = performance.now();
+      lastUserInteraction = lastInteraction;
+      // 思考一开始就把常驻 GIF 顶到头顶；重复下发不会重启动画。
+      if (!wasThinking || bubbleName !== THINKING_BUBBLE) showBubble(THINKING_BUBBLE);
+    } else if (wasThinking && bubbleName === THINKING_BUBBLE) {
+      hideBubble();
+    }
   }
 
   // 待机动作轮播开关：菜单关掉后仍保留运行时的随机 idle，只是不再按序主动播。
@@ -706,6 +726,8 @@
     }
     if (!ready || disposed || !avatar) return;
     if (typeof avatar.setSpeaking === "function") avatar.setSpeaking(state === "talking");
+    // 窗口隐藏会清掉气泡；重新显示时只要还在思考就立即恢复常驻 GIF。
+    if (visible && thinking && bubbleEnabled && bubbleName !== THINKING_BUBBLE) showBubble(THINKING_BUBBLE);
     if (!visible) {
       petting = false;
       petMix = 0;
@@ -1135,6 +1157,10 @@
       img.src = BUBBLE_ROOT + name + ".png";
       bubblePreloads.push(img);
     }
+    // 思考 GIF 预加载，首次思考时不会出现空框。
+    const thinkingPreload = new Image();
+    thinkingPreload.src = BUBBLE_ROOT + THINKING_BUBBLE + ".gif";
+    bubblePreloads.push(thinkingPreload);
     if (!window.MeshAvatar || typeof window.MeshAvatar.createMeshAvatar !== "function") {
       throw new Error("MeshAvatar 运行时未加载");
     }

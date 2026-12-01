@@ -731,8 +731,9 @@ export function PetLive2DWindow() {
         }, 600);
       }
     } else if (event.button === 1) {
+      // 中键：隐藏/显示对话窗口（原右键功能）。
       event.preventDefault();
-      void showMenu();
+      void emit("pet-toggle-chat");
     }
   };
 
@@ -823,7 +824,7 @@ export function PetLive2DWindow() {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={() => { pressRef.current = null; draggingRef.current = false; stopPetting(); }}
-      onContextMenu={(event) => { event.preventDefault(); void emit("pet-toggle-chat"); }}
+      onContextMenu={(event) => { event.preventDefault(); void showMenu(); }}
       onWheel={onWheel}
     >
       <iframe

@@ -5287,50 +5287,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _live2d_page(self):
-        from utils.live2d_assets import PLAYER_DIR, load_player_config, load_runtime_config
+        from utils.live2d_assets import load_player_config
 
         try:
             config = load_player_config()
-            files = load_runtime_config()
         except (FileNotFoundError, ValueError) as exc:
             return self._send({"error": str(exc)}, 503)
-        if config["player"] == "mesh":
-            return self._live2d_mesh_page()
-        try:
-            template = (PLAYER_DIR / "index.html").read_text(encoding="utf-8")
-        except OSError as exc:
-            return self._send({"error": f"Live2D 播放器页面缺失：{exc}"}, 500)
-        model_url = "/api/live2d/model/" + quote(files["model"].name, safe="")
-        document = template.replace("__CORE__", "/api/live2d/core.js")
-        document = document.replace("__PIXI__", "/api/live2d/pixi.js")
-        document = document.replace("__DISPLAY__", "/api/live2d/cubism4.js")
-        document = document.replace("__MODEL_URL__", json.dumps(model_url, ensure_ascii=True))
-        body = document.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _live2d_asset(self, name: str):
-        from utils.live2d_assets import PLAYER_DIR, load_runtime_config
-
-        try:
-            files = load_runtime_config()
-        except FileNotFoundError as exc:
-            return self._send({"error": str(exc)}, 503)
-        paths = {
-            "app.js": PLAYER_DIR / "app.js",
-            "core.js": files["core"],
-            "pixi.js": files["pixi"],
-            "cubism4.js": files["display"],
-        }
-        target = paths.get(name)
-        if target is None or not target.is_file():
-            return self._send({"error": "Live2D asset not found"}, 404)
-        self._send_file(target, "text/javascript; charset=utf-8")
+        # Cubism 回退资源已移除，只保留 MeshAvatar 播放器。
+        if config["player"] != "mesh":
+            return self._send({"error": "Cubism 资源已移除，请把 Live2D/config.json 的 player 设为 mesh"}, 503)
+        return self._live2d_mesh_page()
 
     def _live2d_mesh_asset(self, name: str):
         from utils.live2d_assets import PLAYER_DIR
@@ -5381,24 +5347,6 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
         self._send({"ok": True})
-
-    def _live2d_model_asset(self, rel: str):
-        from utils.live2d_assets import load_runtime_config, model_root
-
-        try:
-            files = load_runtime_config()
-        except FileNotFoundError as exc:
-            return self._send({"error": str(exc)}, 503)
-        root = model_root(files).resolve()
-        target = (root / unquote(str(rel or ""))).resolve()
-        if root not in target.parents or not target.is_file():
-            return self._send({"error": "Live2D model asset not found"}, 404)
-        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        if target.suffix.lower() == ".moc3":
-            content_type = "application/octet-stream"
-        elif target.suffix.lower() == ".json":
-            content_type = "application/json"
-        self._send_file(target, content_type)
 
     def _ripple_page(self):
         asset_dir = Path(__file__).resolve().parent / "assets" / "ripple_constellation"
@@ -5869,10 +5817,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._pet_asset(path[len("/api/pet/assets/animations/"):])
             if path == "/api/live2d/html":
                 return self._live2d_page()
-            if path in ("/api/live2d/app.js", "/api/live2d/core.js", "/api/live2d/pixi.js", "/api/live2d/cubism4.js"):
-                return self._live2d_asset(path.rsplit("/", 1)[-1])
-            if path.startswith("/api/live2d/model/"):
-                return self._live2d_model_asset(path[len("/api/live2d/model/"):])
             if path == "/api/live2d/mesh/app.js":
                 return self._live2d_mesh_asset("app.js")
             if path == "/api/live2d/mesh/diag":
