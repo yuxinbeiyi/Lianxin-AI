@@ -225,10 +225,13 @@ export function PetLive2DWindow() {
       const state: PetSettingsState = await lianxinApi.petSettings();
       setSettings(state.values);
       settingsRef.current = state.values;
+      // 气泡开关以设置为唯一来源：右键菜单切换后保存设置，再由这里同步回来。
+      bubblesRef.current = state.values.live2dBubbles !== false;
+      sendToPlayer({ type: "bubbles", active: bubblesRef.current });
     } catch (cause) {
       setError(`设置读取失败：${String(cause)}`);
     }
-  }, []);
+  }, [sendToPlayer]);
   useEffect(() => { void loadSettings(); }, [loadSettings]);
 
   useEffect(() => {
@@ -576,6 +579,13 @@ export function PetLive2DWindow() {
     const next = !bubblesRef.current;
     bubblesRef.current = next;
     sendToPlayer({ type: "bubbles", active: next });
+    // 写回设置，让设置面板与右键菜单双向同步；事件回来后 loadSettings 会再确认一次。
+    void lianxinApi.savePetSettings({ values: { live2dBubbles: next } })
+      .then((state) => {
+        settingsRef.current = state.values;
+        setSettings(state.values);
+      })
+      .catch(() => undefined);
   }, [sendToPlayer]);
 
   const showMenu = async () => {

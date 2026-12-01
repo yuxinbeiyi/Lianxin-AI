@@ -564,6 +564,7 @@ export type PetSettingsValues = {
   spriteScale: number; speakingBounce: boolean; autoShowDialog: boolean;
   faceDelegate: "cpu" | "gpu";
   faceMimicGain: number;
+  live2dBubbles: boolean;
 };
 export type PetSettingsState = {
   values: PetSettingsValues;
