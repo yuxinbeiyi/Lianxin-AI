@@ -89,7 +89,14 @@
     smug: { eyeLOpen: 0.85, eyeROpen: 0.85, eyeSmile: 0.55, browY: 0.35, angleY: 7, bodyAngleX: -1.5 },
     sleepy: { eyeLOpen: 0.5, eyeROpen: 0.5, angleY: -10, mouthOpen: 0.18, browY: -0.2 },
     shysmile: { eyeLOpen: 0.8, eyeROpen: 0.8, eyeSmile: 0.5, blush: 0.85, browY: 0.1 },
+    // 点击嘴三选一：闭眼 3 秒再睁开 + 脸红。POSE_MS 固定 5000，这里单独计时 3000。
+    eyesclosed: { eyeLOpen: 0.04, eyeROpen: 0.04, blush: 0.9, eyeSmile: 0.35, mouthOpen: 0.04 },
+    // 点击左手/右手：向左/右低头看。angleX 取 vendor 上限 ±30，gazeX 取满 ±1，
+    // 相对普通侧瞥（angleY±13 / gazeX±0.85）幅度约翻倍，形成明显的转头低头。
+    lookdownleft: { angleX: -30, angleY: -12, gazeX: -1, gazeY: -0.5, eyeLOpen: 0.75, eyeROpen: 0.75 },
+    lookdownright: { angleX: 30, angleY: -12, gazeX: 1, gazeY: -0.5, eyeLOpen: 0.75, eyeROpen: 0.75 },
   };
+  const POSE_MS_BY_KEY = { eyesclosed: 3000, lookdownleft: 2600, lookdownright: 2600 };
   let poseUntil = 0;
   let poseParams = null;
   // 近身直视：光标进入角色 120px 内时抬头、微张嘴。
@@ -105,7 +112,8 @@
   const TIPTOE_LIFTS = 3;     // 踮三下
   const TIPTOE_PX = 14;       // 每下上抬像素（画布 CSS 像素）
   // 情绪气泡：独立 DOM 层，不进 canvas，不参与 mask 采样与点击命中。
-  // 只保留九张「符号气泡」：动作/情绪都映射到符号，不再使用气泡脸素材。
+  // 九个气泡槽位里，dots 槽位由 thinking.gif 接管；其余八个仍用 PNG。
+  // 动作/情绪都映射到符号，不再使用气泡脸素材。
   const BUBBLE_ROOT = "/api/live2d/mesh/asset/emotes/";
   const BUBBLE_MS = 2600;
   const BUBBLE_FOR = {
@@ -125,12 +133,20 @@
     nod: "dots", tap: "alert",
     wink: "heart", winkaction: "heart", winklaction: "heart", winkraction: "heart",
     tiptoe: "sparkle", stretch: "zzz", spaceout: "scribble", readnote: "scribble",
+    // 闭眼 3 秒 + 脸红：爱心；左右低头看：爱心（宿主会显式发 alert 覆盖）。
+    eyesclosed: "heart", lookdownleft: "heart", lookdownright: "heart",
+    // 摇头/摇晃在肚子场景由宿主显式发 scribble/sweat 覆盖；纯菜单触发仍按 shake→rage。
   };
   const BUBBLE_NAMES = [
     "dots", "heart", "alert", "question", "rage", "sweat", "zzz", "sparkle", "scribble",
   ];
-  // 思考气泡是独立 GIF：思考期间常驻循环，不参与九张符号气泡的定时轮播。
+  // 思考气泡是独立 GIF：思考期间常驻循环；dots 也复用它，但走普通气泡的定时隐藏。
   const THINKING_BUBBLE = "thinking";
+  function bubbleAssetUrl(name) {
+    const key = String(name || "").toLowerCase();
+    if (key === "dots" || key === THINKING_BUBBLE) return BUBBLE_ROOT + THINKING_BUBBLE + ".gif";
+    return BUBBLE_ROOT + key + ".png";
+  }
   const bubblePreloads = [];
   let bubbleEnabled = true;
   let bubbleName = "";
@@ -228,7 +244,7 @@
     bubbleName = key;
     // 思考气泡常驻，不设自动隐藏定时器；GIF 由浏览器循环播放。
     bubbleUntil = isThinking ? 0 : performance.now() + Math.max(600, Number(durationMs) || BUBBLE_MS);
-    const src = BUBBLE_ROOT + key + (isThinking ? ".gif" : ".png");
+    const src = bubbleAssetUrl(key);
     // 同一个气泡续时不要重设 src，否则思考 GIF 会被打断从头播放。
     if (!sameBubble) bubbleEl.src = src;
     bubbleEl.classList.add("show");
@@ -282,7 +298,7 @@
     }
     if (POSES[key]) {
       poseParams = POSES[key];
-      poseUntil = now + POSE_MS;
+      poseUntil = now + (POSE_MS_BY_KEY[key] || POSE_MS);
       expression = "neutral";
       expressionUntil = 0;
       blushUntil = 0;
@@ -314,6 +330,9 @@
       const force = level >= 3;
       if (!force && now - lastAction < 800) return false;
       if (!force && now < motionBusyUntil && level < motionPriority) return false;
+      // 伸懒腰不脸红：点击领带走 stretch，清掉可能残留的点击脸红计时器。
+      // 待机轮播的 stretch 本就不带脸红，这里清除无副作用。
+      if (actionMap[key] === "stretch") blushUntil = 0;
       return playAction(actionMap[key], level, now, actionExpression[key]);
     }
     if (expressionMap[key]) {
@@ -1151,15 +1170,15 @@
     canvas = document.getElementById("stage");
     if (!canvas) throw new Error("找不到 canvas#stage");
     bubbleEl = bubbleElement;
-    // 首帧就预热 9 张符号气泡，避免第一次触发时先出空框再加载图片。
+    // 首帧预热九个槽位：dots 与 thinking 共用 thinking.gif，避免 404 和首次空框。
     for (const name of BUBBLE_NAMES) {
       const img = new Image();
-      img.src = BUBBLE_ROOT + name + ".png";
+      img.src = bubbleAssetUrl(name);
       bubblePreloads.push(img);
     }
-    // 思考 GIF 预加载，首次思考时不会出现空框。
+    // 思考 GIF 再显式预热一次，确保常驻思考气泡独立可用。
     const thinkingPreload = new Image();
-    thinkingPreload.src = BUBBLE_ROOT + THINKING_BUBBLE + ".gif";
+    thinkingPreload.src = bubbleAssetUrl(THINKING_BUBBLE);
     bubblePreloads.push(thinkingPreload);
     if (!window.MeshAvatar || typeof window.MeshAvatar.createMeshAvatar !== "function") {
       throw new Error("MeshAvatar 运行时未加载");

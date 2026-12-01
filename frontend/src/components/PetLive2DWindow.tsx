@@ -80,6 +80,25 @@ const STATE_TALK_REACTIONS: Record<string, string> = { happy: "happytalk", think
 // 单眨眼再随机左右两只眼睛，与「点具体某只眼睛眨那只」并存。
 const HEAD_TAP_REACTIONS = ["tilt", "shake", "smile", "winklaction", "winkaction"];
 
+// 点击胸部/大腿两侧随机冒出的符号气泡；马尾随机触发的动作。
+const CHEST_THIGH_BUBBLES = ["scribble", "sweat", "alert"];
+const PONYTAIL_ACTIONS = ["sway", "nod", "shake"];
+const pickChestThighBubble = () =>
+  CHEST_THIGH_BUBBLES[Math.floor(Math.random() * CHEST_THIGH_BUBBLES.length)];
+const pickPonytailAction = () =>
+  PONYTAIL_ACTIONS[Math.floor(Math.random() * PONYTAIL_ACTIONS.length)];
+
+// 点击嘴：三选一 —— 惊讶+感叹号、摇头、闭眼3秒再睁开+脸红。
+const MOUTH_REACTIONS = ["surpriseaction", "shake", "eyesclosed"];
+const pickMouthReaction = () =>
+  MOUTH_REACTIONS[Math.floor(Math.random() * MOUTH_REACTIONS.length)];
+
+// 点击肚子：气泡在涂鸦/汗滴间随机，动作在左右摇晃/摇头间随机。
+const BELLY_BUBBLES = ["scribble", "sweat"];
+const BELLY_ACTIONS = ["sway", "shake"];
+const pickBellyBubble = () => BELLY_BUBBLES[Math.floor(Math.random() * BELLY_BUBBLES.length)];
+const pickBellyAction = () => BELLY_ACTIONS[Math.floor(Math.random() * BELLY_ACTIONS.length)];
+
 export function PetLive2DWindow() {
   const windowRef = useRef(getCurrentWindow());
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -704,10 +723,18 @@ export function PetLive2DWindow() {
     return !!hit && hit.ry >= 0.30 && hit.ry <= 0.62 && Math.abs(hit.rx - 0.47) <= 0.24;
   };
 
-  // 大腿之间：源图包围盒约 (100,9)-(901,1535)，该区域归一化约 rx=0.51、ry=0.72-0.87。
+  // 大腿中间（含原「大腿内侧」）：源图包围盒约 (100,9)-(901,1535)，
+  // 归一化 rx 0.43-0.59、ry 0.72-1.0。单击统一走踮脚尖 + 脸红 + 愤怒气泡。
   const isThighClick = (x: number, y: number) => {
     const hit = normalizedHit(x, y);
-    return !!hit && hit.ry >= 0.72 && hit.ry <= 0.87 && hit.rx >= 0.43 && hit.rx <= 0.59;
+    return !!hit && hit.ry >= 0.72 && hit.ry <= 1.0 && hit.rx >= 0.43 && hit.rx <= 0.59;
+  };
+
+  // 肚子：胸口下方到腰带之间，源图 img x 0.42-0.58 / y 0.58-0.70，
+  // 换算 rig rx 0.41-0.62、ry 0.58-0.70。判定放在胸腹脸红与腰侧之前，避免被抢。
+  const isBellyClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.58 && hit.ry <= 0.70 && hit.rx >= 0.41 && hit.rx <= 0.62;
   };
 
   // 腰侧（胸腹外侧到胯部）：伸懒腰。比中间脸红区更靠外，避免抢走胸腹点击。
@@ -715,6 +742,47 @@ export function PetLive2DWindow() {
     const hit = normalizedHit(x, y);
     return !!hit && hit.ry >= 0.63 && hit.ry <= 0.80
       && ((hit.rx >= 0.17 && hit.rx <= 0.36) || (hit.rx >= 0.58 && hit.rx <= 0.77));
+  };
+
+  // 领带：源图红色领带约 img(0.47-0.58, 0.34-0.50) → rig rx 0.46-0.60、ry 0.34-0.51。
+  // 它落在胸腹脸红区内，必须比 isBlushClick 先判定，避免误触发脸红。
+  const isTieClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.34 && hit.ry <= 0.51 && hit.rx >= 0.46 && hit.rx <= 0.60;
+  };
+
+  // 胸部：领带两侧的胸口区域（黑马甲上部），rig ry 0.40-0.60、rx 0.30-0.70。
+  // 与领带区互斥，判定在领带之后。
+  const isChestClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.40 && hit.ry <= 0.60
+      && hit.rx >= 0.30 && hit.rx <= 0.70 && !isTieClick(x, y);
+  };
+
+  // 单马尾：源图左侧银白发束，从 img(≈0.42,0.05) 斜垂到 img(≈0.14,0.60)。
+  // 换算成 rig 是一条斜带，用「给定 ry 时的中心 rx ± 容差」判定。
+  const isPonytailClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    if (!hit || hit.ry < 0.06 || hit.ry > 0.62) return false;
+    // 上段靠右（rx≈0.42），下段靠左（rx≈0.06），近似线性。
+    const centerRx = 0.42 - (hit.ry - 0.06) * (0.36 / 0.56);
+    return Math.abs(hit.rx - centerRx) <= 0.09;
+  };
+
+  // 手：左手 img≈(0.16,0.94) → rig rx≈0.08；右手 img≈(0.84,0.92) → rig rx≈0.95。
+  // 都在 ry 0.84 以下、画面最两侧，与腰侧 stretch 区不重叠。
+  const isHandClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.84
+      && ((hit.rx >= 0.02 && hit.rx <= 0.16) || (hit.rx >= 0.87 && hit.rx <= 1.02));
+  };
+
+  // 大腿（不含两腿之间的私处）：ry 0.80 以下、左右两腿，排除 isThighClick 的中间区。
+  // 下限 0.80 与腰侧 stretch 区（ry 到 0.80）错开，互不抢点击。
+  const isThighSideClick = (x: number, y: number) => {
+    const hit = normalizedHit(x, y);
+    return !!hit && hit.ry >= 0.80 && hit.ry <= 1.0
+      && ((hit.rx >= 0.26 && hit.rx <= 0.43) || (hit.rx >= 0.59 && hit.rx <= 0.76));
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -789,18 +857,66 @@ export function PetLive2DWindow() {
         else if (isEarClick(event.clientX, event.clientY)) reaction("shyaction", 3);
         else if (isMouthClick(event.clientX, event.clientY)) reaction("surpriseaction", 3);
         else if (isBlushClick(event.clientX, event.clientY)) reaction("halfblush", 3);
+        else if (isThighClick(event.clientX, event.clientY)) {
+          // 大腿中间：动作保持踮脚尖的双击兜底，气泡改为生气。
+          reaction("giggle", 3);
+          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: "rage" });
+        }
         else if (event.clientY < layoutRef.current.height * 0.38) reaction("headpat", 3);
         else reaction("giggle", 3);
       } else if (now - lastInteractionRef.current >= 800) {
         lastClickRef.current = { x: event.clientX, y: event.clientY, at: now };
         lastInteractionRef.current = now;
-        if (isThighClick(event.clientX, event.clientY)) reaction("tiptoe");
+        if (isThighClick(event.clientX, event.clientY)) {
+          // 大腿中间（含原内侧）：踮脚尖 + 脸红 + 愤怒气泡（rage.png）。
+          reaction("tiptoe");
+          reaction("blush");
+          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: "rage" });
+        }
         else if (isEarClick(event.clientX, event.clientY)) reaction("shyaction");
         else if (isLeftEyeClick(event.clientX, event.clientY)) reaction("winklaction");
         else if (isRightEyeClick(event.clientX, event.clientY)) reaction("winkaction");
-        else if (isMouthClick(event.clientX, event.clientY)) reaction("surpriseaction");
+        else if (isMouthClick(event.clientX, event.clientY)) {
+          // 嘴：三选一。表情/动作由播放器自带气泡带出（惊讶→alert、摇头→rage、
+          // 闭眼脸红→heart）；闭眼 3 秒由播放器 eyesclosed 参数动画实现。
+          reaction(pickMouthReaction());
+        }
+        else if (isTieClick(event.clientX, event.clientY)) {
+          // 领带：伸懒腰 + 闪光气泡；播放器会清掉脸红状态（不脸红）。
+          reaction("stretch");
+          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: "sparkle" });
+        }
+        else if (isPonytailClick(event.clientX, event.clientY)) {
+          // 单马尾：随机摇晃/点头/摇头。
+          reaction(pickPonytailAction());
+        }
+        else if (isBellyClick(event.clientX, event.clientY)) {
+          // 肚子：随机涂鸦/汗滴气泡 + 随机左右摇晃/摇头动作。
+          // 判定在胸部之前，避免肚子 ry 0.58-0.60 的上沿被胸部抢走。
+          reaction(pickBellyAction());
+          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: pickBellyBubble() });
+        }
+        else if (isChestClick(event.clientX, event.clientY)) {
+          // 胸部：保留原有脸红，新增摇头动作，叠加随机符号气泡。
+          // 注意顺序：shake 自带 rage 气泡，显式气泡在后面发出将其覆盖为随机气泡。
+          reaction("blush");
+          reaction("shake");
+          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: pickChestThighBubble() });
+        }
+        else if (isHandClick(event.clientX, event.clientY)) {
+          // 手：左手向左低头看、右手向右低头看，幅度翻倍；显式 alert 气泡。
+          // hit.rx < 0.5 为画面左手（源图左侧），>= 0.5 为画面右手。
+          const hit = normalizedHit(event.clientX, event.clientY);
+          reaction(hit && hit.rx < 0.5 ? "lookdownleft" : "lookdownright");
+          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: "alert" });
+        }
         else if (isStretchClick(event.clientX, event.clientY)) reaction("stretch");
         else if (isBlushClick(event.clientX, event.clientY)) reaction("blush");
+        else if (isThighSideClick(event.clientX, event.clientY)) {
+          // 大腿两侧（非私处）：保留点头动作，叠加随机符号气泡。
+          reaction("tap");
+          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: pickChestThighBubble() });
+        }
         else if (event.clientY < layoutRef.current.height * 0.38) {
           // 头部（头顶/头发，未命中五官）：随机歪头/摇头/微笑/单眨眼。
           reaction(HEAD_TAP_REACTIONS[Math.floor(Math.random() * HEAD_TAP_REACTIONS.length)]);

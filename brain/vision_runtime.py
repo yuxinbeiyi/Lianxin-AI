@@ -278,11 +278,21 @@ class VisionRuntime:
             controller = self._tracking
             self._tracking_stop.set()
             self._tracking_active = False
-            self._tracking_message = "已停止"
             self._tracking_jpeg = b""
             self._tracking_frame_at = 0.0
+        still_running = False
         if controller is not None:
             controller.request_stop()
+            worker = getattr(controller, "worker", None)
+            if worker is not None and callable(getattr(worker, "isRunning", None)):
+                deadline = time.time() + 3
+                while worker.isRunning() and time.time() < deadline:
+                    time.sleep(0.1)
+                still_running = bool(worker.isRunning())
+        with self._lock:
+            self._tracking_message = (
+                "追踪正在停止，摄像头稍后释放" if still_running else "已停止"
+            )
         return self.state()
 
     def tracking_jpeg(self) -> bytes:

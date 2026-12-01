@@ -17,6 +17,14 @@ from typing import Optional, Tuple
 # ── 必须在 import funasr 之前设置 ──
 os.environ.setdefault("TQDM_DISABLE", "1")
 
+# 模型权重全部落在项目内，避免写到 C 盘用户目录被误删。
+# MODELSCOPE_CACHE 控制 modelscope/funasr 的默认下载缓存；AutoModel 加载时
+# 优先读取 LOCAL_MODEL_DIR 下已下载好的权重。
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+LOCAL_MODEL_DIR = _PROJECT_ROOT / "models" / "funasr" / "SenseVoiceSmall"
+MODELSCOPE_CACHE_DIR = _PROJECT_ROOT / "models" / "modelscope_cache"
+os.environ["MODELSCOPE_CACHE"] = str(MODELSCOPE_CACHE_DIR)
+
 logger = logging.getLogger("lianxin.stt_funasr")
 
 # 抑制 ModelScope Hub 每次启动的下载校验日志
@@ -27,6 +35,28 @@ for _name in ("modelscope", "modelscope_hub", "modelscope_hub.download",
 # 全局单例，首次调用时懒加载
 _model = None
 _load_attempted = False
+_last_error = ""
+_progress_callback = None
+
+
+def set_progress_callback(callback):
+    """供语音通话面板订阅 FunASR 初始化阶段；同一时刻只允许一个订阅者。"""
+    global _progress_callback
+    _progress_callback = callback
+
+
+def get_last_error() -> str:
+    return str(_last_error or "")
+
+
+def _report_progress(stage: str, percent=None):
+    callback = _progress_callback
+    if callback is None:
+        return
+    try:
+        callback(stage, percent)
+    except Exception as exc:
+        logger.debug("FunASR 进度回调失败: %s", exc)
 
 
 def _service_endpoint():
@@ -35,6 +65,27 @@ def _service_endpoint():
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+_WEIGHT_SUFFIXES = (".pt", ".onnx", ".bin", ".safetensors")
+
+
+def _local_weights_ready() -> bool:
+    """本地模型目录是否已含可用权重（避免每次都回源校验/下载）。"""
+    try:
+        if not LOCAL_MODEL_DIR.is_dir():
+            return False
+        return any(
+            path.is_file() and path.suffix.lower() in _WEIGHT_SUFFIXES
+            for path in LOCAL_MODEL_DIR.rglob("*")
+        )
+    except Exception:
+        return False
+
+
+def _model_source() -> str:
+    """AutoModel 的 model 参数：本地权重齐全时用项目内路径，否则回源下载。"""
+    return str(LOCAL_MODEL_DIR) if _local_weights_ready() else "iic/SenseVoiceSmall"
 
 
 def _transcribe_via_service(wav_bytes: bytes, language: str) -> Optional[str]:
@@ -61,33 +112,47 @@ def _transcribe_via_service(wav_bytes: bytes, language: str) -> Optional[str]:
 
 
 def _load_model():
-    """懒加载 SenseVoice-Small 模型（GPU 推理）。"""
-    global _model, _load_attempted
-    if _load_attempted:
+    """懒加载 SenseVoice-Small 模型（GPU 推理）。失败后允许下次重试。"""
+    global _model, _load_attempted, _last_error
+    if _model is not None:
         return _model
 
     # Do not construct FunASR concurrently with the embedding model.  Native
     # Torch initialisation is not safe to race on the affected Windows builds.
     from utils.torch_model_loading import torch_model_load_lock
     with torch_model_load_lock:
-        if _load_attempted:
+        if _model is not None:
             return _model
+        _last_error = ""
         _load_attempted = True
-        return _load_model_locked()
+        try:
+            loaded = _load_model_locked()
+        except Exception as exc:
+            loaded = None
+            _last_error = str(exc)
+            logger.warning("FunASR 加载异常: %s", exc)
+        _model = loaded
+        # 失败不缓存，避免一次 Torch/模型错误让本次进程永久无法恢复。
+        _load_attempted = loaded is not None
+        return _model
 
 
 def _load_model_locked():
     """Load the singleton while ``torch_model_load_lock`` is held."""
-    global _model
+    global _model, _last_error
 
     # Torch must be initialized by the Qt main thread before FunASR creates
     # native model objects on this worker thread.
+    _report_progress("正在初始化 Torch 运行环境", 25)
     try:
         from utils.torch_runtime import ensure_ready
         ensure_ready()
     except Exception as exc:
+        _last_error = str(exc)
+        _report_progress(f"Torch 初始化失败：{exc}", -1)
         logger.warning("Torch 初始化失败，FunASR 已降级: %s", exc)
         return None
+    _report_progress("Torch 环境就绪，正在准备模型", 45)
 
     # 抑制 funasr import 时的 print() 和 modelscope 的 warnings
     import warnings as _w
@@ -135,14 +200,20 @@ def _load_model_locked():
         import warnings
         warnings.filterwarnings("ignore", message=".*Loading remote code failed.*")
 
-        logger.info(f"🔊 正在加载 FunASR SenseVoice-Small 模型 ({dev})…")
+        model_source = _model_source()
+        if model_source == "iic/SenseVoiceSmall":
+            _report_progress("本地权重缺失，正在从 ModelScope 下载到项目目录", 50)
+        logger.info(f"🔊 正在加载 FunASR SenseVoice-Small 模型 ({dev}) <- {model_source}…")
+        _report_progress(f"正在加载 SenseVoice-Small 模型（{dev}）", 60)
         _model = AutoModel(
-            model="iic/SenseVoiceSmall",
+            model=model_source,
             device=dev,
             disable_pbar=True,
             disable_update=True,
             trust_remote_code=True,
         )
+        _last_error = ""
+        _report_progress("FunASR 模型已就绪", 100)
         logger.info(f"✅ FunASR 模型加载完成 ({dev})")
         # 模型已驻留显存，推理不再需要 lease。立即释放，否则 FunASR 会永久
         # 独占 GPU admission，导致 GPT-SoVITS 每次申请都被拒、永远回退 Edge-TTS。
@@ -150,6 +221,8 @@ def _load_model_locked():
             from utils.model_resource_manager import get_model_resource_manager
             get_model_resource_manager().release("funasr")
     except ImportError:
+        _last_error = "FunASR 未安装（pip install funasr）"
+        _report_progress(_last_error, -1)
         logger.warning("⚠️ FunASR 未安装，跳过 (pip install funasr)")
     except Exception as e:
         if dev == "cuda:0" and gpu_lease:
@@ -159,17 +232,24 @@ def _load_model_locked():
         if get_device_preference("funasr") == "auto":
             try:
                 logger.warning(f"⚠️ {dev} 加载失败，回退 CPU…")
+                _report_progress("GPU 加载失败，正在回退 CPU", 70)
                 _model = AutoModel(
-                    model="iic/SenseVoiceSmall",
+                    model=_model_source(),
                     device="cpu",
                     disable_pbar=True,
                     disable_update=True,
                     trust_remote_code=True,
                 )
+                _last_error = ""
+                _report_progress("FunASR 模型已就绪（CPU）", 100)
                 logger.info("✅ FunASR 模型加载完成 (CPU 回退)")
             except Exception as e2:
+                _last_error = str(e2)
+                _report_progress(f"FunASR 加载失败：{e2}", -1)
                 logger.warning(f"⚠️ FunASR CPU 回退也失败: {e2}")
         else:
+            _last_error = str(e)
+            _report_progress(f"FunASR 加载失败：{e}", -1)
             logger.warning(f"⚠️ FunASR 模型加载失败 ({dev}): {e}")
 
     return _model
@@ -338,35 +418,48 @@ def check_model_status() -> dict:
         
         return result
     
+    # 最近一次真实加载失败原因优先：这比“文件是否存在”更能解释面板卡住。
+    if _last_error:
+        result["reason"] = _last_error
+        return result
+
     # 检查依赖是否安装
     try:
         import funasr
     except ImportError:
         result["reason"] = "FunASR 库未安装 (pip install funasr)"
         return result
-    
+
     # 检查模型文件是否存在（缓存目录）
     try:
         from pathlib import Path
         import os
-        
-        # 常见的模型缓存路径
+
         cache_paths = [
-            Path.home() / ".cache" / "modelscope" / "hub" / "iic" / "SenseVoiceSmall",
-            Path(os.environ.get("MODELSCOPE_CACHE", "")) / "hub" / "iic" / "SenseVoiceSmall",
-            Path(tempfile.gettempdir()) / "modelscope" / "hub" / "iic" / "SenseVoiceSmall",
+            LOCAL_MODEL_DIR,
+            MODELSCOPE_CACHE_DIR / "hub" / "iic" / "SenseVoiceSmall",
         ]
-        
+        weight_suffixes = _WEIGHT_SUFFIXES
+
         for cache_path in cache_paths:
-            if cache_path.exists():
-                result["reason"] = f"模型文件存在于 {cache_path}，但尚未加载到内存"
-                return result
-        
+            if not cache_path or not cache_path.exists():
+                continue
+            has_weights = any(
+                path.suffix.lower() in weight_suffixes
+                for path in cache_path.rglob("*") if path.is_file()
+            )
+            result["reason"] = (
+                f"模型文件存在于 {cache_path}，但尚未加载到内存"
+                if has_weights
+                else f"模型目录 {cache_path} 缺少权重文件（*.pt/*.onnx/*.bin/*.safetensors）"
+            )
+            return result
+
         result["reason"] = "模型文件未下载（首次使用时会自动下载约200MB）"
-        
+
     except Exception as e:
         result["reason"] = f"检查失败: {e}"
-    
+
     return result
 
 
@@ -381,37 +474,41 @@ def download_model():
         Exception: 下载失败时抛出异常
     """
     yield 0
-    
+
     try:
-        from funasr import AutoModel
-        from config import resolve_device
-        dev = resolve_device("funasr")
-        
-        yield 10
-        
-        # 强制重新加载模型（会触发下载）
+        from modelscope import snapshot_download
+
+        yield 5
+
+        # 统一下载到项目内固定目录，绝不写 C 盘用户缓存。
+        LOCAL_MODEL_DIR.parent.mkdir(parents=True, exist_ok=True)
+        snapshot_download(
+            model_id="iic/SenseVoiceSmall",
+            local_dir=str(LOCAL_MODEL_DIR),
+        )
+
+        yield 80
+
+        if not _local_weights_ready():
+            raise RuntimeError(
+                f"下载已完成但 {LOCAL_MODEL_DIR} 下未找到权重文件，请检查网络或磁盘空间"
+            )
+
+        # 下载完成后用本地目录重建模型单例。
         global _model, _load_attempted
         _model = None
         _load_attempted = False
-        
-        yield 30
-        
-        model = AutoModel(
-            model="iic/SenseVoiceSmall",
-            device=dev,
-            disable_pbar=True,
-            disable_update=False,  # 允许更新检查
-            trust_remote_code=True,
-        )
-        
-        yield 90
-        
-        _model = model
-        _load_attempted = True
-        
+        _report_progress("权重已下载，正在加载模型", 90)
+        model = _load_model()
+
+        if model is None:
+            raise RuntimeError(
+                f"权重已下载但加载失败：{get_last_error() or '未知错误'}"
+            )
+
         yield 100
-        
+
     except ImportError:
-        raise Exception("FunASR 库未安装，请运行: pip install funasr")
+        raise Exception("modelscope 未安装，请运行: pip install modelscope")
     except Exception as e:
         raise Exception(f"模型下载/加载失败: {e}")

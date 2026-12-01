@@ -57,6 +57,12 @@ export function VisionPanel() {
     };
   }, []);
 
+  // 面板关闭/组件卸载时释放本面板持有的 Python 侧摄像头与追踪资源。
+  useEffect(() => () => {
+    void lianxinApi.visionTracking("off").catch(() => undefined);
+    void lianxinApi.visionStop().catch(() => undefined);
+  }, []);
+
   const applyState = (task: Promise<VisionState>) => {
     setNotice("");
     void task.then(setState).catch((error) => setNotice(String(error)));
@@ -65,6 +71,17 @@ export function VisionPanel() {
     setNotice("");
     void lianxinApi
       .visionTracking(mode)
+      .then(setState)
+      .catch((error) => setNotice(String(error)));
+  };
+  // 用户点“停止追踪”时按“关掉摄像头”理解：先停肩载追踪，再停视觉理解摄像头。
+  // 这两个 API 只作用于 Python 侧 OpenCV 摄像头，不会影响 Live2D WebView 的摄像头。
+  const stopCamera = () => {
+    setNotice("");
+    void lianxinApi
+      .visionTracking("off")
+      .catch(() => undefined)
+      .then(() => lianxinApi.visionStop())
       .then(setState)
       .catch((error) => setNotice(String(error)));
   };
@@ -80,7 +97,7 @@ export function VisionPanel() {
         <div>
           <span className="eyebrow">能力与感知</span>
           <h2>视觉理解</h2>
-          <p className="muted-copy">人脸、手势与陪伴检测都在后台运行；窗口关闭后，莲心仍会回应视觉事件。</p>
+          <p className="muted-copy">人脸、手势与陪伴检测都在后台运行；关闭面板会自动停止摄像头与肩载追踪。</p>
         </div>
       </div>
       <div className="vision-layout">
@@ -242,8 +259,13 @@ export function VisionPanel() {
               >
                 本机模拟
               </button>
-              <button className="secondary-button" disabled={!tracking?.active} onClick={() => applyTracking("off")}>
-                停止追踪
+              <button
+                className="secondary-button"
+                disabled={!tracking?.active && !running && !loading}
+                title="停止肩载追踪，并关闭视觉理解摄像头"
+                onClick={stopCamera}
+              >
+                停止追踪并关闭摄像头
               </button>
             </div>
             {tracking?.message ? <span className="vision-notice">{tracking.message}</span> : null}
@@ -283,7 +305,13 @@ export function VisionWindow() {
     if (desktopWindow) void desktopWindow.toggleMaximize().catch(() => undefined);
   };
   const close = () => {
-    if (desktopWindow) void desktopWindow.close().catch(() => undefined);
+    const release = Promise.allSettled([
+      lianxinApi.visionTracking("off"),
+      lianxinApi.visionStop(),
+    ]);
+    void release.finally(() => {
+      if (desktopWindow) void desktopWindow.close().catch(() => undefined);
+    });
   };
   const startResize = (direction: keyof typeof RESIZE_DIRECTIONS) => {
     if (desktopWindow) void desktopWindow.startResizeDragging(RESIZE_DIRECTIONS[direction]).catch(() => undefined);

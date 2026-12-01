@@ -3313,11 +3313,36 @@ class LianxinBridge:
             def on_transcript(text):
                 self._voice_events.append({"id": time.time_ns(), "type": "voice.transcript", "content": text})
                 threading.Thread(target=self._voice_chat, args=(text,), name="lianxin-voice-chat", daemon=True).start()
+            def on_stt_progress(stage, percent=None):
+                self._voice_events.append({
+                    "id": time.time_ns(),
+                    "type": "voice.stt.progress",
+                    "state": str(stage or ""),
+                    "progress": percent,
+                })
+
             def on_stt_ready(ready):
-                if ready:
-                    self.stop_call_sound()
-                self._voice_events.append({"id": time.time_ns(), "type": "voice.stt", "state": "ready" if ready else "error"})
-            manager = VoiceDuplexManager(on_state_change=on_state, on_transcript=on_transcript, on_stt_ready=on_stt_ready)
+                # 成功和失败都要停掉呼叫音，否则模型加载失败时铃声会一直响。
+                self.stop_call_sound()
+                event = {
+                    "id": time.time_ns(),
+                    "type": "voice.stt",
+                    "state": "ready" if ready else "error",
+                }
+                if not ready:
+                    try:
+                        from brain.stt_funasr import get_last_error
+                        event["error"] = get_last_error() or "FunASR 模型不可用"
+                    except Exception:
+                        event["error"] = "FunASR 模型不可用"
+                self._voice_events.append(event)
+
+            manager = VoiceDuplexManager(
+                on_state_change=on_state,
+                on_transcript=on_transcript,
+                on_stt_ready=on_stt_ready,
+                on_stt_progress=on_stt_progress,
+            )
             self.start_call_sound()
             if not manager.start():
                 self.stop_call_sound()

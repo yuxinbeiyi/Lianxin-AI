@@ -721,7 +721,7 @@ export const lianxinApi = {
   runtimeStop: (scope: ExecutionScope, reason = "user") => request<{ ok: boolean; error?: string; stopped: boolean; state?: ExecutionTaskState }>("/runtime/stop", { method: "POST", body: JSON.stringify({ reason, ...scope }) }),
   runtimeApprove: (scope: ExecutionScope, requestId: string, decision: "accept" | "acceptForSession" | "decline" | "cancel" = "accept", remember = false) =>
     request<{ ok: boolean; decision?: string; error?: string }>("/runtime/approve", { method: "POST", body: JSON.stringify({ requestId, decision, remember, ...scope }) }),
-  voiceEvents: (after: number) => request<{ items: Array<{ id: number; type: string; state?: string; content?: string; error?: string }>; latest: number }>(`/voice/events?after=${after}`),
+  voiceEvents: (after: number) => request<{ items: Array<{ id: number; type: string; state?: string; content?: string; error?: string; progress?: number | null }>; latest: number }>(`/voice/events?after=${after}`),
   startVoiceInput: () => request<{ active: boolean }>("/voice/input/start", { method: "POST", body: "{}" }),
   stopVoiceInput: () => request<{ active: boolean }>("/voice/input/stop", { method: "POST", body: "{}" }),
   proactiveState: () => request<{ desktopEnabled: boolean; qqEnabled: boolean; frequency: number; minIntervalMinutes: number }>("/proactive/state"),

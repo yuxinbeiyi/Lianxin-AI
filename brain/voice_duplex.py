@@ -77,6 +77,7 @@ class VoiceDuplexManager:
                  on_voice_start_ui: Optional[Callable] = None,
                  on_interrupt_tts: Optional[Callable] = None,
                  on_stt_ready: Optional[Callable] = None,
+                 on_stt_progress: Optional[Callable] = None,
                  input_device_index: Optional[int] = None):
         self._on_state_change = on_state_change
         self._on_transcript   = on_transcript
@@ -84,6 +85,7 @@ class VoiceDuplexManager:
         self._on_voice_start_ui = on_voice_start_ui
         self._on_interrupt_tts  = on_interrupt_tts
         self._on_stt_ready = on_stt_ready
+        self._on_stt_progress = on_stt_progress
         self._state = STATE_STOPPED
         self._vad_worker: Optional[WebRTCVADWorker] = None
 
@@ -229,11 +231,30 @@ class VoiceDuplexManager:
 
     def _preload_stt(self):
         ready = False
+        def progress(stage, percent=None):
+            callback = self._on_stt_progress
+            if callback:
+                _safe_call(callback, stage, percent)
+
+        progress("正在检查 FunASR 依赖与模型", 5)
         try:
-            from brain.stt_funasr import is_available
-            ready = bool(is_available())
-            logger.info("✅ FunASR 预加载完成" if ready else "⚠️ FunASR 预加载失败")
+            from brain.stt_funasr import (
+                is_available, get_last_error, set_progress_callback,
+            )
+            set_progress_callback(progress)
+            try:
+                ready = bool(is_available())
+            finally:
+                set_progress_callback(None)
+            if ready:
+                progress("FunASR 模型已就绪", 100)
+                logger.info("✅ FunASR 预加载完成")
+            else:
+                reason = get_last_error() or "FunASR 模型不可用"
+                progress(f"FunASR 加载失败：{reason}", -1)
+                logger.warning("⚠️ FunASR 预加载失败: %s", reason)
         except Exception as exc:
+            progress(f"FunASR 预加载异常：{exc}", -1)
             logger.warning(f"⚠️ FunASR 预加载异常: {exc}")
         if self._on_stt_ready:
             _safe_call(self._on_stt_ready, ready)

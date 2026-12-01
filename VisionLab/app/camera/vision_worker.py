@@ -61,7 +61,8 @@ class VisionWorker(QObject):
         if self.enabled["companion"] and not self.pose.start():
             self.event_ready.emit(f"姿态检测不可用：{self.pose.error}")
             self.enabled["companion"] = False
-        self._stop = False
+        # 不要在这里重置 _stop：stop() 可能在模型/摄像头初始化期间被调用，
+        # 重置会把停止请求吞掉，导致摄像头继续占用。
         self.started.emit(True, "")
         print("[VisionWorker] camera loop started", flush=True)
         consecutive_errors = 0

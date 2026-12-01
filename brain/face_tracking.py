@@ -97,6 +97,8 @@ class FrameCaptureThread(QThread):
 
     def stop(self):
         self._stop_requested = True
+        # 启动等待也在等这个事件，避免“刚启动就停止”时白等 12 秒。
+        self.ready_event.set()
 
     def send_command(self, command):
         if not self.simulated:
