@@ -91,7 +91,6 @@ export function PetLive2DWindow() {
   const maskCssRef = useRef<{ w: number; h: number } | null>(null);
   const ignoreRef = useRef(false);
   const metricsRef = useRef(0);
-  const diagAtRef = useRef(0);
   const draggingRef = useRef(false);
   const pressRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const lastClickRef = useRef<{ x: number; y: number; at: number } | null>(null);
@@ -393,7 +392,6 @@ export function PetLive2DWindow() {
         if (visible !== visibleRef.current) {
           visibleRef.current = visible;
           sendToPlayer({ type: "state", state: talkingRef.current ? "talking" : "idle", visible });
-          void fetch(`${API_ROOT}/live2d/mesh/diag?data=${encodeURIComponent(JSON.stringify({ plane: "pet-visibility", visible, hidden: document.hidden, visibility: document.visibilityState }))}`, { cache: "no-store" }).catch(() => undefined);
         }
       } catch {
         // ignore.
@@ -457,20 +455,6 @@ export function PetLive2DWindow() {
         // 角色轮廓 ±3 格内都算可交互，保证边缘也能抓住；其余区域才穿透到桌面。
         const inside = inBox || hitTestMask(mask, gridX, gridY, 2);
         await applyIgnore(!inside);
-
-        const now = Date.now();
-        if (now - diagAtRef.current > 10000) {
-          diagAtRef.current = now;
-          const payload = {
-            plane: "pet-host-mask", per, dpr: windowDevicePixelRatio(), scale: scaleFactorRef.current,
-            hidden: document.hidden, visibility: document.visibilityState,
-            css: [css.w, css.h], origin: [origin.x, origin.y], cursor: [cursor.x, cursor.y],
-            grid: [Math.round(gridX), Math.round(gridY)], inside, ignore: ignoreRef.current,
-            box, mask: [mask.width, mask.height],
-          };
-          void fetch(`${API_ROOT}/live2d/mesh/diag?data=${encodeURIComponent(JSON.stringify(payload))}`, { cache: "no-store" })
-            .catch(() => undefined);
-        }
       } catch {
         if (ignoreRef.current) {
           ignoreRef.current = false;

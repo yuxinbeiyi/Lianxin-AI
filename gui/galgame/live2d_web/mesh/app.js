@@ -149,7 +149,6 @@
   let maskDebounce = null;
   let maskOpaque = -1;
   let overrideApplied = false;
-  let diagTimer1 = null;
   let diagTimer2 = null;
   const tracking = { x: 0, y: 0 };
   const controls = { gazeX: 0, gazeY: 0, angleX: 0, angleY: 0 };
@@ -783,7 +782,6 @@
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     if (maskTimer) { clearTimeout(maskTimer); maskTimer = null; }
     if (maskDebounce) { clearTimeout(maskDebounce); maskDebounce = null; }
-    if (diagTimer1) { clearTimeout(diagTimer1); diagTimer1 = null; }
     if (diagTimer2) { clearTimeout(diagTimer2); diagTimer2 = null; }
     hideBubble();
     disableFace(false);
@@ -1178,9 +1176,8 @@
     postToHost({ type: "ready" });
     startMaskSampling(true);
     console.info("LIANXIN_MESH_READY");
-    diagTimer1 = setTimeout(function () { reportDiag("t+1.5s"); }, 1500);
+    // 启动自检只保留“渲染无输出”的错误检测，不再定时上报诊断到 debug.log。
     diagTimer2 = setTimeout(function () {
-      reportDiag("t+8s");
       // 画面长期无输出时不再静默：宿主会显示错误条，避免出现“看不见也点不动”的窗口。
       if (maskOpaque <= 0) {
         fail(new Error("渲染无输出：画布 8 秒内没有任何不透明像素，请检查 WebGL2 是否可用"));
