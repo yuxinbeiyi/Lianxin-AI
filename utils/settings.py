@@ -27,6 +27,7 @@ _DEFAULT_SETTINGS = {
     "galgame_speaking_bounce": True,     # Galgame 说话时弹跳动画
     "galgame_auto_show_dialog": True,    # 桌宠收到莲心消息时自动显示对话框
     "galgame_face_delegate": "cpu",      # Live2D 摄像头面部推理后端："cpu" / "gpu"
+    "galgame_face_mimic_gain": 150,      # Live2D 摄像头模仿幅度（%，50~300）
     "galgame_action_triggers": {         # Galgame 行为动作触发：事件 → 动画状态
         "thinking": "think",
         "speaking": "happy",
@@ -240,6 +241,19 @@ class SettingsManager:
     @galgame_face_delegate.setter
     def galgame_face_delegate(self, val: str):
         self._settings["galgame_face_delegate"] = "gpu" if str(val or "").lower() == "gpu" else "cpu"
+        self.save()
+
+    @property
+    def galgame_face_mimic_gain(self) -> int:
+        try:
+            value = int(self._settings.get("galgame_face_mimic_gain", 150))
+        except (TypeError, ValueError):
+            value = 150
+        return max(50, min(300, value))
+
+    @galgame_face_mimic_gain.setter
+    def galgame_face_mimic_gain(self, val: int):
+        self._settings["galgame_face_mimic_gain"] = max(50, min(300, int(val)))
         self.save()
 
     @property

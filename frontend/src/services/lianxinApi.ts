@@ -563,6 +563,7 @@ export type PetSettingsValues = {
   panelWidth: number; panelHeight: number; panelOpacity: number;
   spriteScale: number; speakingBounce: boolean; autoShowDialog: boolean;
   faceDelegate: "cpu" | "gpu";
+  faceMimicGain: number;
 };
 export type PetSettingsState = {
   values: PetSettingsValues;

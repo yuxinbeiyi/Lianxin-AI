@@ -8,12 +8,22 @@
   <style>
     html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
     canvas { width: 100%; height: 100%; display: block; }
+    /* 情绪气泡是独立的 DOM 层：不进 canvas，不参与 mask 采样，也不接收鼠标事件。 */
+    /* 宽度纯百分比，随窗口缩放同倍率变化；定位在头部右上方（头部约在画布 x51%/y38%）。 */
+    #bubble {
+      position: absolute; left: 64%; top: 20%; width: 18%;
+      height: auto; pointer-events: none; user-select: none; z-index: 2;
+      opacity: 0; transform: translateY(4px) scale(0.96);
+      transition: opacity 220ms ease-out, transform 220ms ease-out;
+    }
+    /* 出现时立刻显示；移除 .show 后走上面的过渡做淡出。 */
+    #bubble.show { opacity: 1; transform: translateY(0) scale(1); transition: none; }
     #error { position: absolute; inset: 0; padding: 16px; color: #a32020; background: #fff1eb; font: 14px sans-serif; white-space: pre-wrap; }
     #error:empty { display: none; }
   </style>
 </head>
 <body>
-  <canvas id="stage"></canvas><div id="error" role="alert"></div>
+  <canvas id="stage"></canvas><img id="bubble" alt="" draggable="false"><div id="error" role="alert"></div>
   <script src="__MESH_RUNTIME__"></script>
   <script>window.lianxinMeshConfig = { rig: __MESH_RIG__, workspace: __MESH_WORKSPACE__, assets: __MESH_ASSETS__ };</script>
   <script src="__MESH_APP__"></script>

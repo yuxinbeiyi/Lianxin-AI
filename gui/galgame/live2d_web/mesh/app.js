@@ -4,6 +4,7 @@
   const host = (window.parent && window.parent !== window) ? window.parent : null;
   let canvas = document.getElementById("stage");
   const errorBox = document.getElementById("error");
+  const bubbleElement = document.getElementById("bubble");
 
   const MASK_FAST_INTERVAL = 250;
   const MASK_FAST_SAMPLES = 6;
@@ -81,6 +82,37 @@
   const TIPTOE_MS = 2600;
   const TIPTOE_LIFTS = 3;     // 踮三下
   const TIPTOE_PX = 14;       // 每下上抬像素（画布 CSS 像素）
+  // 情绪气泡：独立 DOM 层，不进 canvas，不参与 mask 采样与点击命中。
+  // 只保留九张「符号气泡」：动作/情绪都映射到符号，不再使用气泡脸素材。
+  const BUBBLE_ROOT = "/api/live2d/mesh/asset/emotes/";
+  const BUBBLE_MS = 2600;
+  const BUBBLE_FOR = {
+    // 开心 / 害羞 / 得意 → 闪光、爱心
+    smile: "sparkle", happy: "sparkle", giggle: "sparkle", greet: "sparkle", headpat: "sparkle",
+    shy: "heart", shyaction: "heart", shysmile: "heart",
+    smug: "sparkle",
+    // 生气 / 委屈 / 难过 → 愤怒、汗滴、省略号
+    angry: "rage", shake: "rage",
+    wronged: "sweat", sad: "sweat", sigh: "sweat",
+    // 惊讶 / 疑惑 → 感叹号、问号
+    surprised: "alert", surprise: "alert", surpriseaction: "alert",
+    puzzled: "question", think: "question", tilt: "question", lookaround: "question",
+    // 困倦 → 瞌睡
+    sleepy: "zzz", doze: "zzz", halflidded: "zzz", jito: "zzz",
+    // 其余符号动作
+    nod: "dots", tap: "alert",
+    wink: "heart", winkaction: "heart", winklaction: "heart", winkraction: "heart",
+    tiptoe: "sparkle", stretch: "zzz", spaceout: "scribble", readnote: "scribble",
+  };
+  const BUBBLE_NAMES = [
+    "dots", "heart", "alert", "question", "rage", "sweat", "zzz", "sparkle", "scribble",
+  ];
+  const bubblePreloads = [];
+  let bubbleEnabled = true;
+  let bubbleName = "";
+  let bubbleUntil = 0;
+  let bubbleTimer = null;
+  let bubbleEl = null;
   let speechSchedule = null;
   let speechStartedAt = 0;
   let raf = 0;
@@ -155,7 +187,40 @@
     return true;
   }
 
-  function react(name, priority) {
+  // 气泡是 DOM 覆盖层：只改 img 的 src/class，不触碰 canvas 像素，
+  // 因此 mask 采样、点击穿透与拖拽命中都不受影响。
+  function showBubble(name, durationMs) {
+    if (!bubbleEl || !bubbleEnabled || disposed) return false;
+    const key = String(name || "").toLowerCase();
+    if (BUBBLE_NAMES.indexOf(key) < 0) return false;
+    if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
+    bubbleName = key;
+    bubbleUntil = performance.now() + Math.max(600, Number(durationMs) || BUBBLE_MS);
+    bubbleEl.src = BUBBLE_ROOT + key + ".png";
+    bubbleEl.classList.add("show");
+    bubbleTimer = setTimeout(function () {
+      bubbleTimer = null;
+      if (bubbleEl) bubbleEl.classList.remove("show");
+      bubbleName = "";
+      bubbleUntil = 0;
+    }, bubbleUntil - performance.now());
+    return true;
+  }
+
+  function hideBubble() {
+    if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
+    bubbleName = "";
+    bubbleUntil = 0;
+    if (bubbleEl) bubbleEl.classList.remove("show");
+  }
+
+  function setBubbles(active) {
+    bubbleEnabled = Boolean(active);
+    if (!bubbleEnabled) hideBubble();
+    return bubbleEnabled;
+  }
+
+  function reactImpl(name, priority) {
     if (!ready || disposed) return false;
     const key = String(name || "").toLowerCase();
     const now = performance.now();
@@ -222,6 +287,15 @@
     return false;
   }
 
+  // 包装原 react：任一动作/表情被成功触发后，按名字自动带出对应气泡。
+  function react(name, priority) {
+    const applied = reactImpl(name, priority);
+    if (applied && bubbleEnabled) {
+      const bubble = BUBBLE_FOR[String(name || "").toLowerCase()];
+      if (bubble) showBubble(bubble);
+    }
+    return applied;
+  }
 
   function setPetting(on) {
     petting = Boolean(on);
@@ -265,9 +339,10 @@
   const FACE_ASSET = "/api/live2d/mesh/asset/mediapipe";
   const FACE_MIRROR = -1; // 与 RuiC-2D 的 mirror 默认一致；若左右反了改成 1
   const FACE_DEFAULTS = {
-    angleX: 0, angleY: 0, angleZ: 0, bodyAngleX: 0, gazeX: 0, gazeY: 0,
+    angleX: 0, angleY: 0, angleZ: 0, bodyAngleX: 0, bodyAngleZ: 0, gazeX: 0, gazeY: 0,
     eyeLOpen: 1, eyeROpen: 1, mouthOpen: 0, mouthForm: 0, browY: 0,
   };
+  let faceGain = 1.5; // 摄像头模仿幅度（倍数，1.5=设置里的 150%）
   const face = {
     mode: "off", worker: null, stream: null, video: null, timer: null,
     delegate: "CPU", busy: false, weight: 0, seenAt: -1e9, zero: null, recent: [], target: {}, out: {},
@@ -358,6 +433,7 @@
     }
     const zero = face.zero || { x: 0, y: 0, z: 0, bl: 0, br: 0 };
     const h = faceFilter.x.filter(raw.x, dt) - zero.x;
+    const z = zero.z - faceFilter.z.filter(raw.z, dt);
 
     const openAmount = function (blink, rest) {
       const low = clampNumber(rest + 0.06, 0.15, 0.5);
@@ -376,12 +452,14 @@
     );
 
     face.target = {
-      angleX: clampNumber(h, -30, 30),
-      angleY: clampNumber(faceFilter.y.filter(raw.y, dt) - zero.y, -30, 30),
-      angleZ: clampNumber(zero.z - faceFilter.z.filter(raw.z, dt), -30, 30),
-      bodyAngleX: clampNumber(h * 0.35, -10, 10),
-      gazeX: clampNumber(faceFilter.gx.filter((gazeRight - gazeLeft) * 2.2, dt), -1, 1),
-      gazeY: clampNumber(faceFilter.gy.filter((gazeUp - gazeDown) * 2.2, dt), -1, 1),
+      angleX: clampNumber(h * faceGain, -45, 45),
+      // nod (pitch): extra 1.8x, so it can exceed the built-in nod range (52deg).
+      angleY: clampNumber((faceFilter.y.filter(raw.y, dt) - zero.y) * faceGain * 1.8, -60, 60),
+      angleZ: clampNumber(-z * faceGain, -45, 45),
+      bodyAngleX: clampNumber(h * 0.12 * faceGain, -6, 6),
+      bodyAngleZ: clampNumber(-z * 0.35 * faceGain, -8, 8),
+      gazeX: clampNumber(faceFilter.gx.filter((gazeRight - gazeLeft) * 2.2, dt) * faceGain, -1, 1),
+      gazeY: clampNumber(faceFilter.gy.filter((gazeUp - gazeDown) * 2.2, dt) * faceGain, -1, 1),
       eyeLOpen: openAmount(score.eyeBlinkRight || 0, zero.br),
       eyeROpen: openAmount(score.eyeBlinkLeft || 0, zero.bl),
       mouthOpen: clampNumber(Math.max(((score.jawOpen || 0) - 0.04) * 2.2, 0), 0, 1),
@@ -515,6 +593,11 @@
     }
   }
 
+  // 摄像头模仿幅度（百分比 50~300）：只放大头部/身体姿态与视线，不动睁眼与嘴型。
+  function setFaceGain(value) {
+    faceGain = clampNumber(value, 50, 300) / 100;
+  }
+
   // 说话时嘴巴交给 TTS（mesh-avatar 的 lipSync 会取 max），这里只负责权重淡入淡出。
   function updateFaceWeight(now, dt) {
     if (face.mode === "on" && now - face.seenAt < 400) {
@@ -597,6 +680,7 @@
     if (!visible) {
       petting = false;
       petMix = 0;
+      hideBubble();
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       stopMaskSampling();
       disableFace(true);
@@ -642,6 +726,9 @@
       idleMs: Math.round(performance.now() - lastUserInteraction),
       idleDozeAt: Math.round(lastIdleDozeAt),
       tiptoeMs: Math.max(0, Math.round(tiptoeUntil - performance.now())),
+      bubbleEnabled: bubbleEnabled,
+      bubble: bubbleName,
+      bubbleMs: Math.max(0, Math.round(bubbleUntil - performance.now())),
       expression: expression,
       appliedExpression: lastAppliedExpression,
       runtimeExpression: expressionState,
@@ -664,6 +751,7 @@
     if (maskDebounce) { clearTimeout(maskDebounce); maskDebounce = null; }
     if (diagTimer1) { clearTimeout(diagTimer1); diagTimer1 = null; }
     if (diagTimer2) { clearTimeout(diagTimer2); diagTimer2 = null; }
+    hideBubble();
     disableFace(false);
     window.removeEventListener("resize", onResize);
     document.removeEventListener("visibilitychange", onVisibility);
@@ -680,8 +768,12 @@
     setState: setState,
     setFace: setFace,
     setFaceDelegate: setFaceDelegate,
+    setFaceGain: setFaceGain,
     setAutoRotate: setAutoRotate,
     setPetting: setPetting,
+    setBubbles: setBubbles,
+    showBubble: showBubble,
+    hideBubble: hideBubble,
     // 宿主缩放窗口后会立刻索取一帧 mask，避免"尺寸已变、mask 还是旧的"空窗期。
     maskNow: function () { startMaskSampling(true); },
     diagnostics: diagnostics,
@@ -703,8 +795,11 @@
         else if (data.type === "state") api.setState(String(data.state || "idle"), Boolean(data.visible));
         else if (data.type === "face") api.setFace(Boolean(data.active));
         else if (data.type === "face-delegate") api.setFaceDelegate(String(data.value || "cpu"));
+        else if (data.type === "face-gain") api.setFaceGain(Number(data.value));
         else if (data.type === "auto-rotate") api.setAutoRotate(Boolean(data.active));
         else if (data.type === "petting") api.setPetting(Boolean(data.active));
+        else if (data.type === "bubbles") api.setBubbles(Boolean(data.active));
+        else if (data.type === "bubble") api.showBubble(String(data.name || ""), Number(data.duration));
         else if (data.type === "mask-now" && typeof api.maskNow === "function") api.maskNow();
         else if (data.type === "dispose") api.dispose();
       } catch (error) {
@@ -966,6 +1061,13 @@
     if (!config.rig || !config.assets) throw new Error("MeshAvatar 配置缺失");
     canvas = document.getElementById("stage");
     if (!canvas) throw new Error("找不到 canvas#stage");
+    bubbleEl = bubbleElement;
+    // 首帧就预热 9 张符号气泡，避免第一次触发时先出空框再加载图片。
+    for (const name of BUBBLE_NAMES) {
+      const img = new Image();
+      img.src = BUBBLE_ROOT + name + ".png";
+      bubblePreloads.push(img);
+    }
     if (!window.MeshAvatar || typeof window.MeshAvatar.createMeshAvatar !== "function") {
       throw new Error("MeshAvatar 运行时未加载");
     }

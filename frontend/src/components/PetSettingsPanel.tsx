@@ -6,7 +6,7 @@ import "../styles/pet-settings.css";
 
 const DEFAULTS: PetSettingsValues = {
   fontSize: 12, fontBold: false, typingSpeed: 40, panelWidth: 360, panelHeight: 300,
-  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu",
+  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150,
 };
 
 function Card({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -95,6 +95,7 @@ export function PetSettingsPanel({ onClose }: { onClose: () => void }) {
                 <option value="gpu">GPU</option>
               </select>
             </label>
+            <NumberField label="模仿幅度" value={values.faceMimicGain} min={50} max={300} unit="%" onChange={(value) => patch("faceMimicGain", value)} />
           </Card>
           <Card title="行为动作触发" hint="不同事件发生时角色播放的动画；Live2D 使用自己的表情与点头/摇头交互，精灵使用以下动作。">
             {(state?.triggerItems ?? []).map((item) => (

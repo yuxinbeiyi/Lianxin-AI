@@ -49,11 +49,13 @@ _PET_SETTINGS_FIELDS = {
     "speakingBounce": "galgame_speaking_bounce",
     "autoShowDialog": "galgame_auto_show_dialog",
     "faceDelegate": "galgame_face_delegate",
+    "faceMimicGain": "galgame_face_mimic_gain",
 }
 _PET_SETTINGS_INT_RANGES = {
     "fontSize": (8, 24), "typingSpeed": (5, 200),
     "panelWidth": (240, 900), "panelHeight": (200, 900),
     "panelOpacity": (30, 100), "spriteScale": (50, 300),
+    "faceMimicGain": (50, 300),
 }
 _PET_SETTINGS_BOOLS = ("fontBold", "speakingBounce", "autoShowDialog")
 _PET_SETTINGS_DELEGATES = ("faceDelegate",)

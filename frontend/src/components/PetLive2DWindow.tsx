@@ -44,6 +44,12 @@ const TALK_EXPRESSION_REACTIONS: Array<[string, string]> = [
 const POSE_REACTIONS: Array<[string, string]> = [
   ["委屈", "wronged"], ["得意", "smug"], ["困困", "sleepy"], ["害羞笑", "shysmile"],
 ];
+// 头顶情绪气泡：只保留九张符号气泡，既可手动展示也可随动作/情绪自动出现。
+const BUBBLE_REACTIONS: Array<[string, string]> = [
+  ["省略号", "dots"], ["爱心", "heart"], ["感叹号", "alert"],
+  ["问号", "question"], ["愤怒", "rage"], ["汗滴", "sweat"],
+  ["瞌睡", "zzz"], ["闪光", "sparkle"], ["涂鸦", "scribble"],
+];
 
 // 聊天窗把情绪名称和动作状态一起发来；表情只做映射，不再走 pet/behavior 二次解释。
 const EMOTION_REACTIONS: Record<string, string> = {
@@ -56,6 +62,11 @@ const EMOTION_ACTIONS: Record<string, string> = {
   害羞: "shyaction", 撒娇: "shyaction", 疲惫: "doze", 疑惑: "lookaround",
 };
 const STATE_REACTIONS: Record<string, string> = { happy: "smile", think: "halfLidded", sleep: "halfLidded" };
+// 气泡跟随情绪：只映射到九张符号气泡，仅在气泡开关打开时由播放器显示。
+const EMOTION_BUBBLES: Record<string, string> = {
+  开心: "sparkle", 生气: "rage", 伤心: "sweat", 惊讶: "alert",
+  疑惑: "question", 害羞: "heart", 撒娇: "heart", 疲惫: "zzz", 默认: "",
+};
 // 说话期间改用「说话表情」：眼保持半开、嘴型带情绪，比闭眼笑更适合整句流式输出。
 // 没有专属说话脸的用放松脸兜底；生气/伤心复用已有的 angryTalk/sadTalk。
 const EMOTION_TALK_REACTIONS: Record<string, string> = {
@@ -96,6 +107,7 @@ export function PetLive2DWindow() {
   const trackingEnabledRef = useRef(true);
   const faceTrackingRef = useRef(false);
   const autoRotateRef = useRef(true);
+  const bubblesRef = useRef(true);
   const previewUntilRef = useRef(0);
   const previewTimerRef = useRef<number | null>(null);
   const lastTrackingRef = useRef({ x: 0, y: 0, near: false });
@@ -221,7 +233,8 @@ export function PetLive2DWindow() {
 
   useEffect(() => {
     sendToPlayer({ type: "face-delegate", value: settings?.faceDelegate ?? "cpu" });
-  }, [settings?.faceDelegate, sendToPlayer]);
+    sendToPlayer({ type: "face-gain", value: settings?.faceMimicGain ?? 150 });
+  }, [settings?.faceDelegate, settings?.faceMimicGain, sendToPlayer]);
 
   useEffect(() => {
     const percent = settings?.spriteScale ?? 100;
@@ -243,7 +256,9 @@ export function PetLive2DWindow() {
         sendToPlayer({ type: "state", state: "idle", visible: visibleRef.current });
         sendToPlayer({ type: "thinking", active: thinkingRef.current && !speakingRef.current });
         sendToPlayer({ type: "auto-rotate", active: autoRotateRef.current });
+        sendToPlayer({ type: "bubbles", active: bubblesRef.current });
         sendToPlayer({ type: "face-delegate", value: settingsRef.current?.faceDelegate ?? "cpu" });
+        sendToPlayer({ type: "face-gain", value: settingsRef.current?.faceMimicGain ?? 150 });
         // 页面重载后摄像头已释放，若之前开着就重新打开。
         if (faceTrackingRef.current) sendToPlayer({ type: "face", active: true });
         return;
@@ -510,6 +525,10 @@ export function PetLive2DWindow() {
         const action = payload.emotion && EMOTION_ACTIONS[payload.emotion];
         if (action) sendToPlayer({ type: "react", name: action, priority: 1 });
         if (name) sendToPlayer({ type: "react", name, priority: 1 });
+        // 情绪气泡单独发：react 的动作/表情映射不覆盖全部情绪，且说话期间也要保持。
+        const bubble = (payload.emotion && EMOTION_BUBBLES[payload.emotion])
+          || (payload.state === "sleep" ? "sleepy" : "");
+        if (bubble && bubblesRef.current) sendToPlayer({ type: "bubble", name: bubble });
       }
     }));
     add(listen<{ text?: string }>("pet-preview", (event) => {
@@ -553,6 +572,12 @@ export function PetLive2DWindow() {
     sendToPlayer({ type: "auto-rotate", active: next });
   }, [sendToPlayer]);
 
+  const toggleBubbles = useCallback(() => {
+    const next = !bubblesRef.current;
+    bubblesRef.current = next;
+    sendToPlayer({ type: "bubbles", active: next });
+  }, [sendToPlayer]);
+
   const showMenu = async () => {
     const item = ([label, name]: [string, string]) => MenuItem.new({ text: label, action: () => reaction(name) });
     const gestureItems = await Promise.all(GESTURE_REACTIONS.map(item));
@@ -560,6 +585,9 @@ export function PetLive2DWindow() {
     const expressionItems = await Promise.all(EXPRESSION_REACTIONS.map(item));
     const talkItems = await Promise.all(TALK_EXPRESSION_REACTIONS.map(item));
     const poseItems = await Promise.all(POSE_REACTIONS.map(item));
+    const bubbleItems = await Promise.all(BUBBLE_REACTIONS.map(([label, name]) =>
+      MenuItem.new({ text: label, action: () => sendToPlayer({ type: "bubble", name }) }),
+    ));
     const reactionMenu = await Submenu.new({
       text: "互动动作与表情",
       items: [
@@ -568,6 +596,7 @@ export function PetLive2DWindow() {
         await Submenu.new({ text: "表情", items: expressionItems }),
         await Submenu.new({ text: "说话表情", items: talkItems }),
         await Submenu.new({ text: "组合表情", items: poseItems }),
+        await Submenu.new({ text: "情绪气泡", items: bubbleItems }),
       ],
     });
     const tracking = await CheckMenuItem.new({
@@ -585,11 +614,17 @@ export function PetLive2DWindow() {
       checked: faceTrackingRef.current,
       action: () => toggleFaceTracking(),
     });
+    const bubbles = await CheckMenuItem.new({
+      text: "情绪气泡（随动作/情绪显示）",
+      checked: bubblesRef.current,
+      action: () => toggleBubbles(),
+    });
     const items: Array<MenuItem | PredefinedMenuItem | CheckMenuItem | Submenu> = [
       reactionMenu,
       tracking,
       autoRotate,
       face,
+      bubbles,
       await PredefinedMenuItem.new({ item: "Separator" }),
       await MenuItem.new({ text: "向左移动", action: () => setWalk(-1) }),
       await MenuItem.new({ text: "向右移动", action: () => setWalk(1) }),
