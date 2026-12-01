@@ -1069,6 +1069,18 @@ class LianxinBridge:
                             self._agent.reload_api_config()
                 except Exception:
                     warnings.append("配置已保存；当前聊天连接重载失败，请重启莲心生效")
+                # 视觉后端切换：清掉旧后端熔断，切回 API 时结束由莲心启动的 Ollama。
+                try:
+                    from brain.vision import reset_vision_circuit
+                    reset_vision_circuit()
+                    new_provider = str(
+                        result["sections"]["siliconflow"].get("provider") or "api"
+                    ).strip().lower()
+                    if new_provider != "ollama":
+                        from brain import ollama_local
+                        ollama_local.stop()  # 只结束莲心托管的实例，外部服务不动
+                except Exception:
+                    pass
             if action == "save" and "qq_bridge" in body.get("sections", {}):
                 try:
                     self.reload_qq()
@@ -1202,8 +1214,28 @@ class LianxinBridge:
         with self._chat_lock:
             agent = self.agent()
             self._busy = True
+            assistant_id_before = _latest_assistant_message_id(agent)
+            pending_observation = [None]
+
+            # 桌宠/Live2D 小窗走这个非流式接口。它们只渲染文字，但截图/拍照
+            # 仍要像主界面一样落库，图片由主界面的会话轮询显示；返回结构保持
+            # 原样（不含 image/attachments），小窗自然拿不到也显示不了图片。
+            def _collect_observation(name, result, is_error=False, elapsed_ms=0):
+                if str(name) not in OBSERVATION_TOOLS:
+                    return
+                try:
+                    from brain.tools import get_observation_image
+                    observation = get_observation_image()
+                    if observation.get("path"):
+                        pending_observation[0] = observation
+                except Exception as exc:
+                    _image_flow_log(f"observe_capture_failed tool={name} error={exc}")
+
             try:
-                response = agent.chat(text)
+                response = agent.chat(text, on_tool_result=_collect_observation)
+                _attach_observation_to_reply(
+                    agent, pending_observation[0], assistant_id_before
+                )
             finally:
                 self._busy = False
         return {
@@ -5934,6 +5966,21 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/decision/local":
                 from brain.decision_settings import local_action
                 return self._send(local_action(str(body.get("action", ""))))
+            if path == "/api/vision/ollama":
+                from brain.decision_settings import trusted_origin
+                if not trusted_origin(self.headers.get("Origin", "")):
+                    return self._send({"error": "untrusted_vision_origin"}, 403)
+                from config import get_siliconflow_config
+                from brain import ollama_local
+                action = str(body.get("action") or "status")
+                cfg = get_siliconflow_config()
+                if action == "stop":
+                    return self._send(ollama_local.stop())
+                if action == "start":
+                    return self._send(ollama_local.ensure_started(cfg))
+                if action == "status":
+                    return self._send(ollama_local.status(cfg))
+                return self._send({"error": "unknown_vision_action"}, 400)
             if path == "/api/app/shutdown":
                 if self.headers.get("X-Lianxin-Shutdown") != "1":
                     return self._send({"ok": False, "error": "desktop_request_required"}, 403)
@@ -5943,6 +5990,11 @@ class Handler(BaseHTTPRequestHandler):
                     decision_local.stop()
                 except Exception as exc:
                     bridge_log.log("关闭", f"停止决策模型失败: {exc}")
+                try:
+                    from brain import ollama_local
+                    ollama_local.stop()
+                except Exception as exc:
+                    bridge_log.log("关闭", f"停止本地视觉服务失败: {exc}")
                 self._send({"ok": True})
                 request_shutdown(self.server)
                 return
@@ -6442,6 +6494,11 @@ def main():
             pass
         try:
             bridge.shutdown_web_bridges()
+        except Exception:
+            pass
+        try:
+            from brain import ollama_local
+            ollama_local.stop()
         except Exception:
             pass
         from utils.app_lifecycle import stop_owned_processes

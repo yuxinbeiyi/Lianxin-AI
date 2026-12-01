@@ -2803,8 +2803,8 @@ class QQBridgeWorker(QThread):
         """下载并分析图片，返回合并了图片描述的上下文文本。"""
         from config import get_siliconflow_config
         cfg = get_siliconflow_config()
-        if not cfg.get("api_key"):
-            self._log(f"[图片] 未配置视觉API，跳过分析")
+        if str(cfg.get("provider") or "api").strip().lower() == "api" and not cfg.get("api_key"):
+            self._log(f"[图片] 未配置视觉API，且未切换到本地 Ollama，跳过分析")
             if text.strip():
                 return f"[用户发了一张图片]\n{text}"
             return "[用户发了一张图片]\n请回应：你看到了一张图片，但暂时无法分析其内容。"
@@ -3102,7 +3102,7 @@ class QQBridgeWorker(QThread):
                 return None
             from config import get_siliconflow_config
             cfg = get_siliconflow_config()
-            if not cfg.get("api_key"):
+            if str(cfg.get("provider") or "api").strip().lower() == "api" and not cfg.get("api_key"):
                 return None
             from brain.vision import describe_image
             desc = describe_image(img_path)

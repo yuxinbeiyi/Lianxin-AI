@@ -28,7 +28,9 @@ FIELDS = {
     "deepseek": ("provider", "api_key", "base_url", "model", "api_format", "max_tokens", "local_base_url", "local_model_name", "router_model"),
     "agnes": ("api_key", "model"),
     "qq_bridge": ("enabled", "ws_url", "qq_account", "owner_qq", "owner_name"),
-    "siliconflow": ("api_key", "base_url", "vision_model"),
+    "siliconflow": ("api_key", "base_url", "vision_model", "provider", "ollama_base_url",
+                    "ollama_model", "ollama_auto_start", "ollama_exe", "ollama_models_dir",
+                    "ollama_fallback_to_api"),
     "image_gen": ("enabled", "provider", "agnes_api_key", "model", "siliconflow_model", "default_size", "default_quality", "num_inference_steps", "guidance_scale"),
     "video_gen": ("enabled", "model", "default_duration", "default_frame_rate"),
     "qweather": ("api_key", "api_host", "dev_id", "default_city", "auto_remind", "remind_time"),
@@ -103,6 +105,7 @@ def _validate(name: str, values: dict) -> None:
             raise ApiConfigError(f"配置字段类型错误：{name}.{field}")
     enums = {
         "deepseek": {"provider": {"deepseek", "agnes", "local"}, "api_format": {"openai", "anthropic"}},
+        "siliconflow": {"provider": {"api", "ollama"}},
         "image_gen": {"provider": {"agnes", "siliconflow"}, "default_size": {"1024x1024", "1792x1024", "1024x1792", "4k"}, "default_quality": {"standard", "hd"}},
         "video_gen": {"default_duration": {3, 5, 10, 18}, "default_frame_rate": {16, 24, 30, 60}},
     }
@@ -114,7 +117,7 @@ def _validate(name: str, values: dict) -> None:
         value = values[field]
         if not minimum <= value <= maximum or integer and int(value) != value:
             raise ApiConfigError(f"配置数值超出范围：{name}.{field}")
-    for field in ("base_url", "local_base_url", "ws_url"):
+    for field in ("base_url", "local_base_url", "ollama_base_url", "ws_url"):
         if field in FIELDS[name]:
             _url(values[field], ("ws", "wss") if field == "ws_url" else ("http", "https"))
     if name == "qweather":
@@ -124,7 +127,7 @@ def _validate(name: str, values: dict) -> None:
                 raise ApiConfigError()
         except (ValueError, TypeError):
             raise ApiConfigError("天气提醒时间应为 HH:MM") from None
-    for field in ("model", "local_model_name", "vision_model", "siliconflow_model"):
+    for field in ("model", "local_model_name", "vision_model", "siliconflow_model", "ollama_model"):
         if field in FIELDS[name] and not values[field].strip():
             raise ApiConfigError(f"模型名称不能为空：{name}.{field}")
 

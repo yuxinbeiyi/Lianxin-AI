@@ -56,6 +56,14 @@ _SILICONFLOW_DEFAULTS = {
     "api_key":       "",
     "base_url":      "https://api.siliconflow.cn/v1",
     "vision_model":  "Qwen/Qwen3-VL-30B-A3B-Instruct",
+    # 视觉理解后端切换：api = SiliconFlow 云端；ollama = 本地 Ollama 多模态模型。
+    "provider":                "api",
+    "ollama_base_url":         "http://127.0.0.1:11434/v1",
+    "ollama_model":            "qwen3vl:2b",
+    "ollama_auto_start":       True,   # 需要识图时由莲心拉起；退出/切回 API 自动结束
+    "ollama_exe":              "",     # 留空自动查找 PATH / 默认安装位置
+    "ollama_models_dir":       "",     # 可选：OLLAMA_MODELS，指向已有模型库
+    "ollama_fallback_to_api":  True,   # 本地失败时回退云端（需已配置 API Key）
 }
 
 # 已知不适合使用的视觉模型 → 迁移原因（读取配置时会自动换回默认模型）

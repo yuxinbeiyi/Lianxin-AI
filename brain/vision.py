@@ -32,6 +32,53 @@ _circuit_fails = 0
 _circuit_opened_at = 0.0
 
 
+def _resolve_backend(cfg: dict):
+    """返回 (base_url, model, api_key, provider, fallback_to_api, error)。"""
+    provider = str(cfg.get("provider") or "api").strip().lower()
+    if provider == "ollama":
+        from brain import ollama_local
+
+        state = ollama_local.ensure_started(cfg)
+        if not state.get("ready"):
+            reason = {
+                "auto_start_disabled": "Ollama 未运行，且未开启「需要时由莲心启动」",
+                "executable_not_found": "未找到 ollama.exe，请在视觉设置里填写路径或先安装 Ollama",
+            }.get(str(state.get("status")), f"本地 Ollama 未就绪：{state.get('status')}")
+            return None, None, None, provider, False, reason
+        model = str(cfg.get("ollama_model") or "").strip()
+        if not model:
+            return None, None, None, provider, False, "未配置 Ollama 视觉模型名"
+        return (
+            ollama_local.endpoint(cfg), model, "ollama", provider,
+            bool(cfg.get("ollama_fallback_to_api", True)), "",
+        )
+    if not cfg.get("api_key"):
+        return None, None, None, provider, False, "未配置 SiliconFlow API Key，请在 API 设置中填写或切换到 Ollama"
+    return (
+        str(cfg.get("base_url") or "").strip(),
+        str(cfg.get("vision_model") or "").strip(),
+        str(cfg["api_key"]), provider, False, "",
+    )
+
+
+def _chat_once(client, model: str, data_url: str, prompt: str) -> str:
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
+        max_tokens=2048,
+        timeout=VISION_TIMEOUT,
+    )
+    return (response.choices[0].message.content or "").strip()
+
+
 def describe_image(image_path: str, prompt: str = "请详细描述这张图片里的内容。") -> str:
     """分析图片内容并返回自然语言描述。
 
@@ -39,8 +86,9 @@ def describe_image(image_path: str, prompt: str = "请详细描述这张图片�
     历史上失败被静默吞成空串，导致莲心"看不到画面却照常评论"且日志无迹可查。
     """
     cfg = get_siliconflow_config()
-    if not cfg.get("api_key"):
-        return _fail("未配置 SiliconFlow API Key，请在 API 设置中填写。")
+    base, model, key, provider, fallback, error = _resolve_backend(cfg)
+    if error:
+        return _fail(error)
 
     if not str(image_path or "").strip() or not Path(str(image_path)).is_file():
         return _fail(f"图片不存在或不可读：{image_path}")
@@ -54,32 +102,13 @@ def describe_image(image_path: str, prompt: str = "请详细描述这张图片�
     if blocked:
         return _fail(blocked)
 
-    client = OpenAI(
-        api_key=cfg["api_key"],
-        base_url=cfg["base_url"],
-        max_retries=VISION_MAX_RETRIES,
-    )
-    model = cfg["vision_model"]
+    client = OpenAI(api_key=key, base_url=base, max_retries=VISION_MAX_RETRIES)
     last_error = ""
     for attempt in range(1, VISION_ATTEMPTS + 1):
         started = time.monotonic()
         try:
-            response = client.chat.completions.create(
-                model=model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": data_url}},
-                        ],
-                    }
-                ],
-                max_tokens=2048,
-                timeout=VISION_TIMEOUT,
-            )
+            content = _chat_once(client, model, data_url, prompt)
             elapsed = time.monotonic() - started
-            content = (response.choices[0].message.content or "").strip()
             if not content:
                 last_error = f"{model} 返回了空内容"
                 print(
@@ -88,7 +117,7 @@ def describe_image(image_path: str, prompt: str = "请详细描述这张图片�
                 )
             else:
                 print(
-                    f"[视觉] 识图完成（{model}）{elapsed:.1f}s: "
+                    f"[视觉] 识图完成（{provider}/{model}）{elapsed:.1f}s: "
                     f"{content[:200]}{'…' if len(content) > 200 else ''}",
                     flush=True,
                 )
@@ -103,6 +132,25 @@ def describe_image(image_path: str, prompt: str = "请详细描述这张图片�
             )
         if attempt < VISION_ATTEMPTS:
             time.sleep(1.5)
+
+    # 本地视觉失败时可回退云端；云端 Key/模型未配置则跳过。
+    if fallback and cfg.get("api_key"):
+        cloud_base = str(cfg.get("base_url") or "").strip()
+        cloud_model = str(cfg.get("vision_model") or "").strip()
+        if cloud_base and cloud_model:
+            try:
+                cloud_client = OpenAI(
+                    api_key=str(cfg["api_key"]), base_url=cloud_base,
+                    max_retries=VISION_MAX_RETRIES,
+                )
+                cloud_text = _chat_once(cloud_client, cloud_model, data_url, prompt)
+                if cloud_text:
+                    print(f"[视觉] 本地失败，已回退云端视觉完成识图（{cloud_model}）", flush=True)
+                    _record_success()
+                    return cloud_text
+                last_error = f"{last_error}；云端回退返回空内容"
+            except Exception as e:
+                last_error = f"{last_error}；云端回退失败：{type(e).__name__}: {e}"
     _record_failure()
     return _fail(last_error or "未知错误")
 
@@ -195,6 +243,8 @@ def _encode_image_to_data_url(image_path: str) -> str:
 
 
 def get_vision_model() -> str:
-    """返回当前配置的视觉模型名称，供 UI 显示等使用。"""
+    """返回当前生效后端对应的视觉模型名称，供 UI 显示等使用。"""
     cfg = get_siliconflow_config()
-    return cfg.get("vision_model", "Qwen/Qwen3-VL-30B-A3B-Instruct")
+    if str(cfg.get("provider") or "api").strip().lower() == "ollama":
+        return str(cfg.get("ollama_model") or "")
+    return str(cfg.get("vision_model") or "Qwen/Qwen3-VL-30B-A3B-Instruct")

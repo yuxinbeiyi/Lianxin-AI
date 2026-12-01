@@ -61,7 +61,7 @@ export type ApiMessage = {
   content: string;
   id?: number;
   timestamp?: string;
-  attachments?: Array<{ kind: "image" | "file"; fileName: string; path?: string }>;
+  attachments?: Array<{ kind: "image" | "file"; fileName: string; path?: string; url?: string; description?: string }>;
   // 执行任务卡片（会话消息 metadata 会被后端平铺成消息字段）
   kind?: string;
   executionTaskId?: string;
@@ -626,6 +626,16 @@ export type ApiConfigState = {
 };
 export type ApiConfigDraft = { revision: string; sections?: Partial<Record<ApiConfigSection, ApiConfigValues>>; clearSecrets?: string[]; sourceProfile?: string };
 export type ApiConfigTestResult = { message: string; reply?: string; path?: string };
+export type VisionOllamaStatus = {
+  status: string;
+  ready: boolean;
+  managed: boolean;
+  pid?: number;
+  modelPresent?: boolean;
+  models?: string[];
+  endpoint?: string;
+  stopped?: boolean;
+};
 
 export const lianxinApi = {
   alarmPanelEvents: (after: number) => request<{ items: AlarmNotice[]; latest: number }>(`/alarm-panel/events?after=${after}`),
@@ -634,6 +644,7 @@ export const lianxinApi = {
   revealApiKey: (payload: { revision: string; section: ApiConfigSection; field: string; sourceProfile?: string }) => request<{ value: string }>("/api-config/reveal", { method: "POST", body: JSON.stringify(payload) }),
   apiConfigModels: (payload: ApiConfigDraft) => request<{ models: string[] }>("/api-config/models", { method: "POST", body: JSON.stringify(payload) }),
   testApiConfig: (payload: ApiConfigDraft & { kind: "connection" | "image" | "video"; confirmed?: boolean }) => request<ApiConfigTestResult>("/api-config/test", { method: "POST", body: JSON.stringify(payload) }),
+  visionOllama: (action: "status" | "start" | "stop") => request<VisionOllamaStatus>("/vision/ollama", { method: "POST", body: JSON.stringify({ action }) }),
   historySessions: (query = "", date = "") => request<{ items: HistorySession[] }>(`/history/sessions?q=${encodeURIComponent(query)}&date=${encodeURIComponent(date)}`),
   historyDetail: (id: number) => request<HistoryDetail>(`/history/detail?id=${id}`),
   historyUpdate: (payload: { id: number; title?: string; togglePin?: boolean }) => request<HistorySession>("/history/update", { method: "POST", body: JSON.stringify(payload) }),

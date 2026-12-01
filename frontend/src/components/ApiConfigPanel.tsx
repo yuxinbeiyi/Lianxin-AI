@@ -6,7 +6,7 @@ import "../styles/api-config.css";
 const groups = [
   { id: "chat", label: "聊天 API", hint: "提供商、连接参数与配置档案" },
   { id: "qq_bridge", label: "NapCat QQ", hint: "QQ 桥接与主人信息" },
-  { id: "siliconflow", label: "视觉理解", hint: "SiliconFlow 多模态连接" },
+  { id: "siliconflow", label: "视觉理解", hint: "云端 API 或本地 Ollama 多模态切换" },
   { id: "image_gen", label: "创作生图", hint: "图片生成与共享凭据" },
   { id: "video_gen", label: "创作视频", hint: "视频生成与帧数设置" },
   { id: "qweather", label: "和风天气", hint: "天气服务与主动提醒" },
@@ -145,6 +145,18 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
   const fetchModels = () => void run("正在获取模型列表…", async () => { const result = await lianxinApi.apiConfigModels(payload()); setModels(result.models); setModelFilter(""); setNotice(`已获取 ${result.models.length} 个模型，可筛选选用或继续手填`); });
   const modelPicker = () => <><div className="api-config-actions"><button type="button" onClick={fetchModels}><RefreshCw size={14} />获取当前提供商模型</button><button type="button" onClick={() => test("connection")}>测试当前草稿连接</button></div>{models.length > 0 && <div className="api-config-models"><label className="global-settings-field"><span>筛选模型</span><input value={modelFilter} placeholder="按名称筛选" onChange={(event) => setModelFilter(event.target.value)} /></label><label className="global-settings-field"><span>选用模型</span><select aria-label="选用模型" value="" onChange={(event) => { if (event.target.value) patch(provider === "agnes" ? "agnes" : "deepseek", provider === "local" ? "local_model_name" : "model", event.target.value); }}><option value="">请选择（不影响手填）</option>{models.filter((model) => model.toLowerCase().includes(modelFilter.toLowerCase())).map((model) => <option key={model} value={model}>{model}</option>)}</select></label></div>}</>;
 
+  const visionProvider = String(draft?.sections.siliconflow.provider || "api");
+  const visionAction = (action: "status" | "start" | "stop") => void run(
+    action === "stop" ? "正在停止由莲心托管的 Ollama…" : action === "start" ? "正在启动本地视觉服务…" : "正在检查本地视觉服务…",
+    async () => {
+      const result = await lianxinApi.visionOllama(action);
+      if (action === "stop") {
+        setNotice(result.stopped ? `已结束由莲心启动的 Ollama（PID ${result.pid ?? "?"}）；用户自己启动的实例不受影响` : "当前没有由莲心启动的 Ollama 进程");
+      } else {
+        setNotice(`本地视觉：${result.status}${result.managed ? "（莲心托管）" : "（外部服务或已停止）"}${result.modelPresent ? " · 视觉模型已就绪" : " · 视觉模型未就绪"}`);
+      }
+    },
+  );
   const provider = String(draft?.sections.deepseek.provider || "deepseek");
   const liveProvider = String(saved?.sections.deepseek.provider || "deepseek");
   const liveModel = saved ? String(liveProvider === "agnes" ? saved.sections.agnes.model : saved.sections.deepseek[liveProvider === "local" ? "local_model_name" : "model"]) : "";
@@ -169,7 +181,21 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
             {provider === "local" && <Card title="Ollama 本地模型" hint="请先启动 Ollama。本地聊天沿用原有纯聊天能力，不启用云端工具链；路由模型留空回退到规则路由。">{field("deepseek", "local_base_url", "Ollama 地址")}{field("deepseek", "local_model_name", "聊天模型")}{field("deepseek", "router_model", "路由模型（可选）", { placeholder: "留空使用规则路由" })}{modelPicker()}</Card>}
           </>}
           {active === "qq_bridge" && <Card title="NapCat QQ 桥接" hint="先在 NapCat 中启用 OneBot WebSocket。独立 QQ 设置页的语音、分段、时序与令牌不会被此处覆盖。">{field("qq_bridge", "qq_account", "机器人 QQ 号")}{field("qq_bridge", "ws_url", "WebSocket 地址")}{field("qq_bridge", "owner_qq", "主人 QQ 号")}{field("qq_bridge", "owner_name", "主人的称呼")}{toggle("qq_bridge", "enabled", "程序启动时自动连接 QQ", "保存后更新桥接参数；不会因测试而自动连接。")}</Card>}
-          {active === "siliconflow" && <Card title="SiliconFlow 视觉连接" hint="使用独立视觉密钥和模型；同时为 SiliconFlow 创作生图提供凭据。">{secret("siliconflow", "api_key", "SiliconFlow API Key")}{field("siliconflow", "base_url", "Base URL")}{field("siliconflow", "vision_model", "视觉模型")}</Card>}
+          {active === "siliconflow" && <>
+            <Card title="视觉理解后端" hint="切换只修改草稿，保存应用后下一次识图生效；选 Ollama 时不使用云端视觉 Key。">
+              {select("siliconflow", "provider", "视觉理解模式", [["api", "云端 API（SiliconFlow）"], ["ollama", "本地 Ollama"]])}
+              <div className="api-config-actions"><button type="button" onClick={() => visionAction("status")}>检查本地服务</button></div>
+            </Card>
+            {visionProvider === "ollama" ? <Card title="Ollama 本地视觉" hint="需先导入带视觉投影的 GGUF 模型。由莲心拉起的服务在切回 API / 关闭莲心时自动结束；用户自己启动的 Ollama 不会被结束。">
+              {field("siliconflow", "ollama_base_url", "Ollama 地址（OpenAI 兼容端点）")}
+              {field("siliconflow", "ollama_model", "视觉模型名", { placeholder: "qwen3vl:2b" })}
+              {toggle("siliconflow", "ollama_auto_start", "需要时由莲心启动 Ollama", "不勾选则只连接已运行的服务，莲心不启动也不结束任何进程。")}
+              {field("siliconflow", "ollama_exe", "ollama.exe 路径（可选）", { placeholder: "留空自动查找" })}
+              {field("siliconflow", "ollama_models_dir", "模型库目录（可选，OLLAMA_MODELS）")}
+              {toggle("siliconflow", "ollama_fallback_to_api", "本地失败时回退云端 API", "需保留 SiliconFlow API Key；本地不可用时自动改用云端。")}
+              <div className="api-config-actions"><button type="button" onClick={() => visionAction("start")}>启动 / 刷新状态</button><button type="button" onClick={() => visionAction("stop")}>停止莲心托管的 Ollama</button></div>
+            </Card> : <Card title="SiliconFlow 视觉连接" hint="使用独立视觉密钥和模型；同时为 SiliconFlow 创作生图提供凭据。">{secret("siliconflow", "api_key", "SiliconFlow API Key")}{field("siliconflow", "base_url", "Base URL")}{field("siliconflow", "vision_model", "视觉模型")}</Card>}
+          </>}
           {active === "image_gen" && <>
             <Card title="图片生成服务">{toggle("image_gen", "enabled", "启用创作生图")}{select("image_gen", "provider", "生图提供商", [["agnes", "Agnes AI"], ["siliconflow", "SiliconFlow（硅基流动）"]])}</Card>
             {draft.sections.image_gen.provider === "agnes" ? <Card title="Agnes 图片生成" hint="专用密钥留空时使用聊天 Agnes Key；清除专用密钥可恢复共享。">{secret("image_gen", "agnes_api_key", "生图专用 API Key")}{field("image_gen", "model", "生图模型")}</Card> : <Card title="SiliconFlow 图片生成" hint="共用「视觉理解」中的 API Key / Base URL。横竖图尺寸沿用旧版映射，4K 会映射为 1024×1024。">{field("image_gen", "siliconflow_model", "生图模型")}{field("image_gen", "num_inference_steps", "推理步数", { number: true, min: 1, max: 100, step: 1 })}{field("image_gen", "guidance_scale", "引导系数", { number: true, min: 0, max: 30, step: 0.5 })}</Card>}
