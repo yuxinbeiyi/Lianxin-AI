@@ -94,6 +94,7 @@ export type ChatStreamEvent = {
 };
 export type DecisionSettings = {
   enabled: boolean;
+  observation_enabled: boolean;
   provider: "api" | "local";
   api_models: { id: string; size: string }[];
   api_fallback_enabled: boolean;

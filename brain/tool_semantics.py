@@ -27,7 +27,7 @@ _DETERMINISTIC_READ = frozenset({
     "github_list_commits", "github_search_repositories",
     "web_search", "fetch_webpage", "fetch_webpage_via_api",
     "fetch_webpage_browser", "fetch_webpage_stealth",
-    "get_current_time", "get_weather", "ocr_image", "describe_image",
+    "get_current_time", "get_weather", "describe_image",
 })
 
 # 动态观察：结果随“当前页面/当前环境”变化。

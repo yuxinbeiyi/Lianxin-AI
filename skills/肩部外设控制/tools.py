@@ -22,7 +22,7 @@ TOOL_DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "shoulder_photo",
-            "description": "用肩载摄像头（ESP32-CAM）拍一张照片并保存为 JPG 文件。返回保存路径。拍完后如需查看内容，可以调用 describe_image 或 ocr_image。",
+            "description": "用肩载摄像头（ESP32-CAM）拍一张照片并保存为 JPG 文件。返回保存路径。拍完后如需查看内容，可以调用 describe_image。",
             "parameters": {
                 "type": "object",
                 "properties": {},

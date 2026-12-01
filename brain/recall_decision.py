@@ -111,27 +111,53 @@ def _decision_activity(agent, event: dict, on_activity=None):
 
 def prepare_recall(agent, route: RequestRoute, *, disable_tools: bool, on_activity=None,
                    request_started=None):
+    """回复前决策：一次 d3 调用同时回答「下一步」与（可选）「观察需求」。
+
+    两道门槛分层：
+      - 共同门槛：决定是否发起这次 d3 调用。只要「记忆决策」或「观察判断」
+        任一需要就发起，避免任一方被对方的专属门槛挡住。
+      - 专属门槛：next_step 是否用于召回、观察问题是否并入 questions，各自独立判断。
+
+    合并只省一次 API 往返；观察答案的解析失败降级为「不观察」，不影响 next_step。
+    """
     from config import get_builtin_tool_config, get_decision_config
     from brain.request_tool_policy import request_tool_allowlist
+    from brain.decision_observation import OBSERVATION_QUESTION, evaluate_observation
 
     config = get_decision_config()
     started = time.monotonic() if request_started is None else request_started
     agent._request_decision_deadline = started + config["budget_seconds"]
     agent._request_decision_client = None
     agent._request_decision_choice = None
+    agent._decision_observation = None
     context = parse_request_context(getattr(agent, "_raw_request_text", ""))
-    if (not config["enabled"] or config.get("provider", "api") == "api" and not config["allow_cloud_context"]
-            or disable_tools or getattr(agent, "_use_local", False)
-            or not getattr(agent, "_owner_scope", False) or _cancelled(agent)
-            or context.is_quote_ack or context.has_image_blocks
-            or route.mode not in {RequestMode.CHAT_LIGHT, RequestMode.CHAT_MEMORY}
-            or is_verifiable_recall_request(context.active_text)
-            or not context.active_text.strip() or len(context.active_text) > 1600):
+
+    # ── 共同门槛：任何一路 d3 调用都必须满足 ──
+    common_blocked = (
+        not config["enabled"]
+        or config.get("provider", "api") == "api" and not config["allow_cloud_context"]
+        or disable_tools or getattr(agent, "_use_local", False)
+        or not getattr(agent, "_owner_scope", False) or _cancelled(agent)
+        or context.is_quote_ack or context.has_image_blocks
+        or not context.active_text.strip() or len(context.active_text) > 1600
+    )
+    if common_blocked:
         return route, None
+
+    # ── 专属门槛一：观察判断是否需要并入本轮 ──
+    want_observation = bool(config.get("observation_enabled"))
+
+    # ── 专属门槛二：next_step 是否用于内部记忆召回 ──
     allowed = request_tool_allowlist(context.routing_text)
-    if (not get_builtin_tool_config().get("search_graph_memory", True)
-            or allowed is not None and "search_graph_memory" not in allowed):
+    want_recall = (
+        route.mode in {RequestMode.CHAT_LIGHT, RequestMode.CHAT_MEMORY}
+        and not is_verifiable_recall_request(context.active_text)
+        and get_builtin_tool_config().get("search_graph_memory", True)
+        and not (allowed is not None and "search_graph_memory" not in allowed)
+    )
+    if not want_observation and not want_recall:
         return route, None
+
     recent = []
     for message in getattr(agent, "history", [])[-17:]:
         content = message.get("content")
@@ -188,15 +214,39 @@ def prepare_recall(agent, route: RequestRoute, *, disable_tools: bool, on_activi
         client.authorized = decision_authorized
         client.deadline = min(client.deadline, agent._request_decision_deadline)
         client.on_event = lambda event: _decision_activity(agent, event, on_activity)
-        answer = client.decide(state, NEXT_STEP)["next_step"]
+        # ── 两问合一：一次 decide 同时拿到「下一步」与「观察需求」──
+        questions = dict(NEXT_STEP) if want_recall else {}
+        if want_observation:
+            questions.update(OBSERVATION_QUESTION)
+        answers = client.decide(state, questions)
     except DecisionError as exc:
         from utils import bridge_log
         bridge_log.log("决策中枢", f"未取得有效决策，回退原有链路：{exc}")
         _record(agent, "decision_fallback", reason=str(exc), provider=config.get("provider", "api"))
         return route, None
     agent._request_decision_client = client
+
+    # ── 观察答案解析（失败只降级为「不观察」，绝不阻断 next_step）──
+    if want_observation:
+        try:
+            plan = evaluate_observation(answers)
+            if plan is not None:
+                agent._decision_observation = plan
+                _record(agent, "decision_observation", kind=plan.kind,
+                        confidence=round(plan.confidence, 3))
+                if on_activity:
+                    on_activity("decision:observation:" + plan.kind)
+        except Exception as exc:
+            logger.debug("Decision observation parse unavailable: %s", type(exc).__name__)
+
+    # ── 本轮不需要召回时，观察判断已完成，直接返回 ──
+    if not want_recall:
+        return route, None
+
+    answer = answers["next_step"]
     agent._request_decision_choice = answer["choice"]
     _record(agent, "decision_route", choice=answer["choice"], probabilities=answer["probabilities"])
+
     if weather_state is not None:
         agent._weather_location_topic = {}
         upgraded = RequestRoute(RequestMode.CHAT_MEMORY, route.capabilities | {"memory_read", "weather"},
@@ -366,3 +416,4 @@ def complete_recall(agent, plan: RecallPlan, available_tools: set[str], *,
         f"【回忆准备：{status}，已尝试{attempts}次查询】"
         + policy + "\n尚未得到可核验的背景，不得说这件事不存在，也不得假装记得；必要时请用户提醒项目名或关键线索。"
     )
+

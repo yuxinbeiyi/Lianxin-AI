@@ -39,7 +39,7 @@ _CATEGORY_TOOLS = {
         "run_execution_task", "resume_execution_task",
     },
     "视觉与媒体": {
-        "ocr_image", "ocr_batch", "describe_image", "capture_from_camera", "capture_desktop",
+        "describe_image", "capture_from_camera", "capture_desktop",
         "generate_image", "generate_video",
     },
     "系统与设备": {

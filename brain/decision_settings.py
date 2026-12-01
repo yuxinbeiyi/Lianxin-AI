@@ -48,7 +48,7 @@ def save_settings(payload: dict) -> dict:
             if key not in payload:
                 continue
             value = payload[key]
-            if key in {"enabled", "allow_cloud_context", "local_auto_start", "api_fallback_enabled"}:
+            if key in {"enabled", "observation_enabled", "allow_cloud_context", "local_auto_start", "api_fallback_enabled"}:
                 if not isinstance(value, bool):
                     raise ValueError("invalid_decision_boolean")
             elif key == "api_model":

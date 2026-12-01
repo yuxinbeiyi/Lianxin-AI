@@ -75,7 +75,7 @@ _CAPABILITY_MAP = {
     "prism_memory": {"search_memory", "list_memories", "search_graph_memory", "save_memory"},
     "time_capsule": {"read_diary", "write_diary"},
     "notebook": set(),
-    "vision": {"describe_image", "capture_from_camera", "ocr_image"},
+    "vision": {"describe_image", "capture_from_camera"},
     "voice": set(),
     "network": {"web_search", "fetch_webpage", "get_weather"},
     "qq": {"send_file_to_qq"},

@@ -65,8 +65,7 @@ CATEGORY_TOOLS: Dict[str, Set[str]] = {
         "write_docx", "format_document",
     },
     "media": {
-        "ocr_image", "ocr_batch", "describe_image",
-        "capture_from_camera", "capture_desktop",
+        "describe_image", "capture_from_camera", "capture_desktop",
         "generate_image", "generate_video",
     },
     "auto": {
@@ -113,7 +112,7 @@ CATEGORY_KEYWORDS: Dict[str, List[str]] = {
     ],
     "media": [
         "图片", "图像", "照片", "截图", "拍照", "相机",
-        "ocr", "识别文字", "提取文字", "生成图", "生成视频",
+        "生成图", "生成视频",
         "画一张", "画个", "生成一张", "做一张", "image", "photo", "video",
     ],
     "auto": [
@@ -166,8 +165,6 @@ TOOL_DESCRIPTIONS: Dict[str, str] = {
     "copy_excel_content": "复制Excel内容",
     "write_docx": "写入Word",
     "format_document": "Markdown转Word",
-    "ocr_image": "图片文字识别",
-    "ocr_batch": "批量文字识别",
     "describe_image": "理解图片内容",
     "capture_from_camera": "摄像头拍照",
     "capture_desktop": "截取屏幕",

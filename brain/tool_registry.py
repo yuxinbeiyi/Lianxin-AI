@@ -33,8 +33,7 @@ CATEGORIES = {
         "fetch_webpage_browser", "fetch_webpage_stealth",
     ],
     "👁️ 视觉理解": [
-        "describe_image", "ocr_image", "ocr_batch",
-        "capture_from_camera", "capture_desktop",
+        "describe_image", "capture_from_camera", "capture_desktop",
     ],
     "🧠 记忆知识": [
         "save_memory", "update_current_state", "review_memory_conflict",

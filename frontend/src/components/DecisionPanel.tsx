@@ -88,10 +88,10 @@ export function DecisionPanel({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setNotice("");
     try {
-      const { enabled, provider, api_model, api_fallback_enabled, allow_cloud_context, timeout_seconds, budget_seconds,
+      const { enabled, observation_enabled, provider, api_model, api_fallback_enabled, allow_cloud_context, timeout_seconds, budget_seconds,
         local_model_dir, local_python, local_port, local_device, local_auto_start } = settings;
       const saved = await lianxinApi.saveDecisionSettings(action === "clear" ? { clear_api_key: true } : {
-        enabled, provider, api_model, api_fallback_enabled, allow_cloud_context, timeout_seconds, budget_seconds,
+        enabled, observation_enabled, provider, api_model, api_fallback_enabled, allow_cloud_context, timeout_seconds, budget_seconds,
         local_model_dir, local_python, local_port, local_device, local_auto_start,
         ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
       });
@@ -164,6 +164,8 @@ export function DecisionPanel({ onClose }: { onClose: () => void }) {
           <label className="setting-check"><input type="radio" name="decision-route" checked={!settings.enabled} onChange={() => update("enabled", false)} />原有记忆决策链路</label>
           <label className="setting-check"><input type="radio" name="decision-route" checked={settings.enabled} onChange={() => update("enabled", true)} />决策模型辅助链路</label>
           <p className="decision-help">原有链路不发起新的决策请求；切换链路不会自动卸载本地模型。</p>
+          <label className="setting-check"><input type="checkbox" checked={settings.observation_enabled} disabled={!settings.enabled} onChange={(event) => update("observation_enabled", event.target.checked)} />决策模型判断观察需求（摄像头／截屏）</label>
+          <p className="decision-help">仅在「决策模型辅助链路」下生效：由决策模型判断本轮是否需要看摄像头或截屏，需要时把观察工具递给莲心，由莲心自行调用。用户明确说「别用摄像头」时不触发；不影响原有记忆决策链路。</p>
         </section>
         <section className="settings-section">
           <h3>运行通道</h3>

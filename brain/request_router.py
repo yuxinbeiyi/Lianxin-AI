@@ -55,7 +55,7 @@ CAPABILITY_TO_TOOLS: dict[str, set[str]] = {
     "code": {"search_code", "code_structure", "code_goto_def", "code_find_refs", "code_diagnostics",
              "run_python_code", "run_command", "run_shell", "git_status"},
     "office": {"read_excel", "write_excel", "copy_excel_content", "write_docx", "format_document"},
-    "image": {"ocr_image", "ocr_batch", "describe_image", "capture_from_camera", "capture_desktop",
+    "image": {"describe_image", "capture_from_camera", "capture_desktop",
               "generate_image", "generate_video", "look_at_camera"},
     "system": {"open_app", "get_clipboard", "send_file_to_qq", "plan_tasks", "delegate_task",
                "track_tasks", "toggle_proactive_chat", "get_balance", "list_skills",

@@ -126,8 +126,25 @@ def camera_access_requested(text: str, forced_tool: str | None = None) -> bool:
     return True
 
 
+def camera_explicitly_denied(text: str) -> bool:
+    """用户是否明确拒绝摄像头/拍照（与「没提及」区分开）。"""
+    request = _normalized_request_text(text).lower()
+    return bool(re.search(
+        r"(?:不要|别|不许|禁止|关闭|停用).{0,16}(?:摄像头|相机|拍照|拍摄|camera|look_at_camera|capture_from_camera)",
+        request,
+    ))
+
+
 def filter_camera_tools(definitions: Iterable[dict], text: str,
-                        forced_tool: str | None = None) -> list[dict]:
+                        forced_tool: str | None = None,
+                        decision_observation: bool = False) -> list[dict]:
+    """按请求文本过滤摄像头工具。
+
+    decision_observation=True 表示决策模型辅助链路判定本轮需要摄像头观察。
+    此时放行摄像头工具，但仍尊重用户的显式否定（「别用摄像头」永远不授权）。
+    """
+    if decision_observation and not camera_explicitly_denied(text):
+        return list(definitions)
     if camera_access_requested(text, forced_tool):
         return list(definitions)
     return [item for item in definitions

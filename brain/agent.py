@@ -3038,6 +3038,8 @@ class AgentCore:
             )
         except Exception as exc:
             logger.warning("回忆决策不可用，保留原有路由: %s", type(exc).__name__)
+        # 观察需求判断已与「下一步」决策合并进同一次 d3 调用（见 prepare_recall），
+        # 结果写入 self._decision_observation；此处无需再次请求。
         if isinstance(_recall_plan, BackgroundRecallPlan):
             self._background_recall_plan = _recall_plan
         # 只有"纯自我认知问询"才允许这条确定性回复；混合任务（例如顺带
@@ -3827,8 +3829,10 @@ class AgentCore:
             # 长任务执行引擎已开放时，明确要求把活交给它，而不是用普通工具
             # 一步步硬做（后者会拖很久，还占着对话线程）。
             from brain.request_tool_policy import filter_camera_tools
+            _decision_observation = getattr(self, "_decision_observation", None)
             all_tools = filter_camera_tools(
-                all_tools, self._current_request_text, manual_forced_tool)
+                all_tools, self._current_request_text, manual_forced_tool,
+                decision_observation=bool(_decision_observation and _decision_observation.kind == "camera"))
             _execution_tool_names = {"run_execution_task", "resume_execution_task"}
             if "execution" in route.capabilities and any(
                 item.get("function", {}).get("name", "") in _execution_tool_names
@@ -4217,6 +4221,36 @@ class AgentCore:
         except Exception:
             logger.debug("Optional memory association unavailable", exc_info=True)
 
+        # ── 决策模型递来的观察工具：注入工具集 + 软提示，执行权仍在主模型 ──
+        _decision_observation = getattr(self, "_decision_observation", None)
+        if _decision_observation is not None and not disable_tools:
+            try:
+                from brain.decision_observation import ObservationPlan
+                _obs_names = set(_decision_observation.tools)
+                # 尊重用户禁用工具与客人会话限制：被禁用的观察工具不注入。
+                _obs_names -= runtime_disabled_names
+                if not getattr(self, "_owner_scope", True):
+                    _obs_names = set()
+                _existing = {item.get("function", {}).get("name", "") for item in all_tools}
+                _to_add = [
+                    item for item in TOOL_DEFINITIONS
+                    if item.get("function", {}).get("name", "") in _obs_names
+                    and item.get("function", {}).get("name", "") not in _existing
+                ]
+                if _to_add:
+                    all_tools.extend(_to_add)
+                    available_tool_names.update(_obs_names)
+                    messages.append({
+                        "role": "system", "content": _decision_observation.prompt(),
+                        "_module": "decision_observation",
+                    })
+                    if on_activity:
+                        on_activity("decision:observation_tools:" + ",".join(sorted(_obs_names)))
+                    print(f"[决策观察] 已递工具 {sorted(_obs_names)}（{_decision_observation.kind}，"
+                          f"必要性 {_decision_observation.confidence:.0%}），由主模型自行决定是否调用", flush=True)
+            except Exception as exc:
+                logger.debug("Observation tool injection unavailable: %s", type(exc).__name__)
+
         while iteration < MAX_ITERATIONS:
             iteration += 1
             if self._background_recall_plan is not None:
@@ -4330,8 +4364,10 @@ class AgentCore:
                     break
 
             from brain.request_tool_policy import filter_camera_tools
+            _decision_observation = getattr(self, "_decision_observation", None)
             all_tools = filter_camera_tools(
-                all_tools, self._current_request_text, manual_forced_tool)
+                all_tools, self._current_request_text, manual_forced_tool,
+                decision_observation=bool(_decision_observation and _decision_observation.kind == "camera"))
             for message in messages:
                 if message.get("_module") == "time":
                     message.update(self._build_realtime_message())

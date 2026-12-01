@@ -50,11 +50,10 @@ sounddevice==0.5.5
 websocket-client==1.9.0
 websockets==15.0.1
 
-# ── 视觉感知（VisionLab：摄像头 / OCR / 人脸 / 手势 / 陪伴检测） ──
+# ── 视觉感知（VisionLab：摄像头 / 人脸 / 手势 / 陪伴检测） ──
 mediapipe==0.10.35
 onnxruntime==1.25.0
 opencv-contrib-python==4.13.0.92
-pytesseract==0.3.13
 
 # ── 语音输入与音频处理（本地 / 云端 STT、TTS 等） ──
 faster-whisper==1.2.1

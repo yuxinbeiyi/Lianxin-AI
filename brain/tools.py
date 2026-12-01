@@ -1052,61 +1052,12 @@ TOOL_DEFINITIONS = [
     {
         "type": "function",
         "function": {
-            "name": "ocr_image",
-            "description": "仅用于提取图片中的文字（OCR）。当用户明确要求提取图片中的文字时使用。不能理解图像内容或描述画面。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "image_path": {
-                        "type": "string",
-                        "description": "图片文件的绝对路径"
-                    },
-                    "language": {
-                        "type": "string",
-                        "description": "语言，可选值：chi_sim+eng（简体中文+英文）、eng（英文），默认 chi_sim+eng"
-                    }
-                },
-                "required": ["image_path"]
-            }
-        }
-    },
-
-
-    # ==================== 批量OCR工具 ====================
-    {
-        "type": "function",
-        "function": {
-            "name": "ocr_batch",
-            "description": (
-                "批量识别指定文件夹内所有图片文件（png/jpg/bmp等）中的文字，将每个文件的识别结果汇总返回。"
-                "当用户要求'批量提取'、'遍历文件夹'、'把里面所有图片的文字都提取出来'时，使用此工具，不要使用 run_command。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "folder_path": {
-                        "type": "string",
-                        "description": "存放图片的文件夹路径"
-                    },
-                    "language": {
-                        "type": "string",
-                        "description": "语言，默认 chi_sim+eng (中英文)"
-                    }
-                },
-                "required": ["folder_path"]
-            }
-        }
-    },
-
-    {
-        "type": "function",
-        "function": {
             "name": "describe_image",
             "description": (
                 "理解并描述图片的内容——画面里有什么人、什么物体、什么场景、发生了什么动作。"
                 "当用户发送了一张图片，或要求你看看某张图片的内容时，必须调用此工具来获取视觉描述。"
-                "注意：已经内置的 OCR（光学字符识别）工具是专门用来提取图片中的文字的，如果用户明确只要求提取文字，优先使用 ocr_image。"
-                "此工具可以看到更丰富的内容，比如：人物动作、表情、物体位置关系、场景氛围、颜色等。"
+                "此工具可以看到丰富的内容，比如：人物动作、表情、物体位置关系、场景氛围、颜色，以及图片中的文字。"
+                "image_path 必须是真实存在的图片文件路径（摄像头画面请先用 capture_from_camera 拍照取得路径）。"
             ),
             "parameters": {
                 "type": "object",
@@ -4559,100 +4510,6 @@ def glob_files(directory: str, pattern: str, max_results: int = 50) -> str:
 
 
 
-def ocr_image(image_path: str, language: str = "chi_sim+eng") -> str:
-    """
-    识别图片文字。优先使用项目自带的便携版 Tesseract，否则回退到 pytesseract。
-    """
-    import sys
-    import subprocess
-    from PIL import Image
-    from pathlib import Path
-
-    if language == "ch":
-        language = "chi_sim+eng"
-
-    # 1. 定位便携版 Tesseract（支持打包后）
-    if getattr(sys, 'frozen', False):
-        base_dir = Path(sys.executable).parent
-    else:
-        base_dir = Path(__file__).parent.parent
-
-    ocr_dir = base_dir / "ocr"
-    tesseract_exe = ocr_dir / "tesseract.exe"
-    tessdata_dir = ocr_dir / "tessdata"
-
-    if tesseract_exe.exists() and tessdata_dir.exists():
-        # 便携版可用 → 直接调用
-        cmd = [
-            str(tesseract_exe),
-            str(Path(image_path).resolve()),
-            "stdout",
-            "-l", language,
-            "--tessdata-dir", str(tessdata_dir)
-        ]
-        try:
-            result = subprocess.run(cmd, capture_output=True, timeout=30)
-            if result.returncode != 0:
-                return f"OCR 识别失败（返回码 {result.returncode}）：{result.stderr.decode('utf-8', errors='replace')}"
-            text = result.stdout.decode('utf-8', errors='replace').strip()
-            if not text:
-                return "未能从图片中提取到文字。"
-            if len(text) > 3000:
-                text = text[:3000] + "\n\n... [内容过长，已截断]"
-            return f"图片中的文字识别结果：\n\n{text}"
-        except subprocess.TimeoutExpired:
-            return "OCR 识别超时（30秒）"
-        except Exception as e:
-            return f"OCR 识别失败：{e}"
-
-    # 2. 便携版不可用 → 回退到 pytesseract（需用户自行安装 Tesseract）
-    try:
-        import pytesseract
-        img = Image.open(image_path)
-        text = pytesseract.image_to_string(img, lang=language)
-        if not text or not text.strip():
-            return "未能从图片中提取到文字。"
-        if len(text) > 3000:
-            text = text[:3000] + "\n\n... [内容过长，已截断]"
-        return f"图片中的文字识别结果：\n\n{text}"
-    except ImportError:
-        return "OCR 功能不可用：请安装 Tesseract OCR（https://github.com/UB-Mannheim/tesseract/wiki）并确保 pytesseract 已安装。"
-    except Exception as e:
-        return f"OCR 识别失败：{e}"
-    
-
-# ==================== 批量OCR工具函数 ====================
-
-def ocr_batch(folder_path: str, language: str = "chi_sim+eng") -> str:
-    """遍历文件夹，对每个文件调用 ocr_image 函数进行识别，并汇总结果"""
-    folder = Path(folder_path)
-    if not folder.exists():
-        return f"错误：文件夹不存在 → {folder_path}"
-    if not folder.is_dir():
-        return f"错误：路径不是文件夹 → {folder_path}"
-
-    # 定义支持的图片格式
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff'}
-    image_files = [f for f in folder.iterdir() if f.suffix.lower() in image_extensions]
-
-    if not image_files:
-        return f"在「{folder_path}」中没有找到任何png/jpg/bmp格式的图片。"
-
-    result_lines = []
-    for img_file in image_files:
-        # 调用 ocr_image 获取识别结果（它会返回带前缀的字符串）
-        ocr_result = ocr_image(str(img_file), language)
-        result_lines.append(f"### 文件：{img_file.name} ###")
-        result_lines.append(ocr_result)
-        result_lines.append("")  # 空行分隔
-
-    final_result = "\n".join(result_lines)
-    # 限制总长度，防止超出模型上下文
-    if len(final_result) > 8000:
-        final_result = final_result[:8000] + "\n\n... [结果过长，已截断]"
-    return final_result
-
-
 def describe_image(image_path: str, prompt: str = "") -> str:
     """调用视觉模型理解图片内容并返回自然语言描述。"""
     from brain.vision import describe_image as _vision_describe
@@ -6154,8 +6011,6 @@ TOOL_EXECUTORS = {
     "grep_file":       lambda inp: grep_file(inp["path"], inp["keyword"], inp.get("context_lines", 2)),
     "read_file_lines": lambda inp: read_file_lines(inp["path"], int(inp["start_line"]), int(inp["end_line"]) if inp.get("end_line") is not None else None),
     "glob_files":      lambda inp: glob_files(inp.get("directory", os.path.expanduser("~")), inp["pattern"], inp.get("max_results", 50)),
-    "ocr_image": lambda inp: ocr_image(inp["image_path"], inp.get("language", "chi_sim+eng")),
-    "ocr_batch": lambda inp: ocr_batch(inp["folder_path"], inp.get("language", "chi_sim+eng")),
     "describe_image": lambda inp: describe_image(inp["image_path"], inp.get("prompt", "")),
     "generate_image": lambda inp: generate_image(inp["prompt"], inp.get("size"), inp.get("quality")),
     "generate_video": lambda inp: generate_video(inp["prompt"], inp.get("image_url"), inp.get("duration")),

@@ -1065,6 +1065,9 @@ DECISION_API_MODELS = {
 
 _DECISION_DEFAULTS = {
     "enabled": False,
+    # 决策模型辅助链路下：由 d3 判断本轮是否需要摄像头/截屏观察，并把观察工具递给主模型。
+    # 独立开关，默认关闭；不改变「原有记忆决策链路」的授权规则。
+    "observation_enabled": False,
     "provider": "api",
     "api_model": "vllm-sr/d3-ultra",
     "api_fallback_enabled": True,
@@ -1092,6 +1095,7 @@ def get_decision_config() -> dict:
             result[key] = os.environ[variable].strip().lower() in {"1", "true", "yes"}
         else:
             result[key] = result[key] is True
+    result["observation_enabled"] = result["observation_enabled"] is True
     for key, maximum in (("timeout_seconds", 15), ("budget_seconds", 30)):
         try:
             value = float(result[key])
