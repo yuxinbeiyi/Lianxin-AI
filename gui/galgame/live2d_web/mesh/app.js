@@ -44,8 +44,30 @@
   let lastAction = -Infinity;
   let motionBusyUntil = 0;
   let motionPriority = 0;
-  const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh", "stretch"];
-  const IDLE_ROTATE_MS = 18000;
+  // 待机大动作轮播：vendor 里所有 idle 动作都接进来，间隔缩短让空档不那么长。
+  const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh", "stretch", "lean", "hum", "tap", "readNote", "waiting", "spaceOut"];
+  const IDLE_ROTATE_MS = 14000;
+  // 微动作：1~2 秒的参数级小动画，插在大动作空档里，幅度偏大以求明显。
+  // 目标值按 vendor PARAMS 的范围取；每帧用包络从默认值插值到目标再回弹。
+  const MICRO_DEFAULTS = {
+    angleX: 0, angleY: 0, angleZ: 0, bodyAngleX: 0, bodyAngleZ: 0,
+    breath: 0, eyeLOpen: 1, eyeROpen: 1, eyeSmile: 0,
+    gazeX: 0, gazeY: 0, browY: 0, browAngle: 0,
+    mouthOpen: 0, mouthForm: 0, blush: 0, handAngle: 0, fingerTap: 0,
+  };
+  const MICRO_MOTIONS = [
+    { ms: 1800, params: { angleZ: 20, angleY: 12, bodyAngleZ: -3, browY: 0.15 } },                       // 歪头
+    { ms: 1300, params: { browY: 0.75, browAngle: -0.4, eyeLOpen: 1.15, eyeROpen: 1.15, mouthOpen: 0.1 } }, // 挑眉
+    { ms: 2000, params: { breath: 0.95, bodyAngleX: -2.5, browY: 0.25, eyeSmile: 0.2 } },                  // 深呼吸
+    { ms: 1500, params: () => { const dir = Math.random() < 0.5 ? -1 : 1; return { gazeX: 0.85 * dir, gazeY: 0.4, angleY: 13 * dir }; } }, // 眼神飘
+    { ms: 1400, params: { mouthForm: 0.7, mouthOpen: 0.28, browY: -0.25, browAngle: 0.2 } },                // 无声嘟囔
+    { ms: 1200, params: { eyeLOpen: 0.3, eyeROpen: 0.3, eyeSmile: 0.6, blush: 0.15 } },                     // 眯眼
+    { ms: 1600, params: { blush: 0.6, eyeSmile: 0.45, mouthForm: -0.35, angleY: -5 } },                     // 脸红一闪
+    { ms: 1100, params: { fingerTap: 0.9, handAngle: 5, angleZ: -6 } },                                    // 手指轻点
+  ];
+  const MICRO_GAP_MIN = 3200;
+  const MICRO_GAP_MAX = 7000;
+  let microStart = 0, microUntil = 0, microParams = null, nextMicroAt = 0, lastMicroIndex = -1;
   // 闲置 25 分钟打一次瞌睡。用独立的“用户交互”时间戳，避免自动轮播刷新 lastInteraction
   // 后永不触发；鼠标移动、点击、说话/思考状态变化才算交互。
   const IDLE_DOZE_MS = 25 * 60 * 1000;
@@ -159,8 +181,8 @@
     nod: 850, no: 1900, think: 3600, tilt: 2600, giggle: 2200,
     wink: 2000, winkL: 2000, shy: 3200, greet: 2600, surprise: 2000, tiptoe: 2600,
     lookAround: 5200, glance: 4600, sway: 4600, sigh: 5600, doze: 7200,
-    stretch: 6200, lean: 4800, hum: 5600, readnote: 2600,
-    waiting: 6400, spaceout: 7400, tapping: 5000,
+    stretch: 6200, lean: 4800, hum: 5600, readNote: 2600,
+    waiting: 6400, spaceOut: 7400, tap: 5000,
   };
   // 动作配一层表情：单张立绘对手部不敏感，眉眼/腮红才是主要观感来源。
   const actionExpression = {
@@ -179,6 +201,10 @@
     lastInteraction = now;
     motionBusyUntil = now + duration;
     motionPriority = level;
+    // 用户动作优先：取消正在跑的微动作，并把下次触发推后。
+    microUntil = 0;
+    microParams = null;
+    nextMicroAt = now + MICRO_GAP_MIN;
     if (expressionName) {
       expression = expressionName;
       expressionUntil = now + Math.min(4500, duration + 800);
@@ -625,8 +651,12 @@
   // 待机动作轮播开关：菜单关掉后仍保留运行时的随机 idle，只是不再按序主动播。
   function setAutoRotate(active) {
     autoRotate = Boolean(active);
-    nextAutoRotate = performance.now() + 5000;
-    lastInteraction = performance.now();
+    const now = performance.now();
+    nextAutoRotate = now + 5000;
+    nextMicroAt = now + MICRO_GAP_MIN;
+    microUntil = 0;
+    microParams = null;
+    lastInteraction = now;
     lastUserInteraction = lastInteraction;
     return autoRotate;
   }
@@ -680,6 +710,8 @@
     if (!visible) {
       petting = false;
       petMix = 0;
+      microUntil = 0;
+      microParams = null;
       hideBubble();
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       stopMaskSampling();
@@ -726,6 +758,8 @@
       idleMs: Math.round(performance.now() - lastUserInteraction),
       idleDozeAt: Math.round(lastIdleDozeAt),
       tiptoeMs: Math.max(0, Math.round(tiptoeUntil - performance.now())),
+      microMs: Math.max(0, Math.round(microUntil - performance.now())),
+      microKeys: microParams ? Object.keys(microParams) : [],
       bubbleEnabled: bubbleEnabled,
       bubble: bubbleName,
       bubbleMs: Math.max(0, Math.round(bubbleUntil - performance.now())),
@@ -883,6 +917,41 @@
       const faceActive = faceWeight > 0.001;
       const extra = {};
       let extraActive = false;
+
+      // 微动作：只在大动作/组合表情/摸头/追踪/说话/摄像头都空闲的间隙触发，
+      // 每帧从默认值插值到目标再回弹（快进、保持、缓出），到期立即释放给运行时。
+      // 鼠标或摄像头一介入就取消，避免和实时视线/头部参数抢同一批键。
+      if (hasTracking || faceActive) { microUntil = 0; microParams = null; }
+      if (!autoRotate || state === "talking" || thinking || document.hidden
+          || now < motionBusyUntil || now < poseUntil || now < dozeUntil
+          || petMix > 0.01 || trackingNear || now < pleadUntil || hasTracking || faceActive) {
+        microUntil = 0;
+        microParams = null;
+      } else if (now >= nextMicroAt) {
+        let index = Math.floor(Math.random() * MICRO_MOTIONS.length);
+        if (index === lastMicroIndex) index = (index + 1) % MICRO_MOTIONS.length;
+        lastMicroIndex = index;
+        const motion = MICRO_MOTIONS[index];
+        microStart = now;
+        microUntil = now + motion.ms;
+        microParams = typeof motion.params === "function" ? motion.params() : motion.params;
+        nextMicroAt = microUntil + MICRO_GAP_MIN + Math.random() * (MICRO_GAP_MAX - MICRO_GAP_MIN);
+      }
+      if (now < microUntil && microParams) {
+        const p = (now - microStart) / (microUntil - microStart);
+        const rise = Math.min(1, p / 0.18), fall = Math.min(1, (1 - p) / 0.42);
+        const smooth = (t) => t * t * (3 - 2 * t);
+        const env = Math.min(smooth(rise), smooth(fall));
+        for (const key of Object.keys(microParams)) {
+          const def = MICRO_DEFAULTS[key] === undefined ? 0 : MICRO_DEFAULTS[key];
+          extra[key] = def + (microParams[key] - def) * env;
+        }
+        extraActive = true;
+      } else {
+        microUntil = 0;
+        microParams = null;
+      }
+
       // 「别走」：短暂朝离开方向看，张嘴。
       if (now < pleadUntil) {
         const k = (pleadUntil - now) / PLEAD_MS;
@@ -1103,6 +1172,7 @@
     ready = true;
     lastUserInteraction = performance.now();
     nextAutoRotate = performance.now() + 9000;
+    nextMicroAt = performance.now() + 6000;
     lastFrame = performance.now();
     raf = requestAnimationFrame(frame);
     postToHost({ type: "ready" });
