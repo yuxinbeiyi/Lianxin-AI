@@ -45,8 +45,17 @@
   let motionBusyUntil = 0;
   let motionPriority = 0;
   // 待机大动作轮播：vendor 里所有 idle 动作都接进来，间隔缩短让空档不那么长。
-  const IDLE_ROTATION = ["lookAround", "glance", "sway", "sigh", "stretch", "lean", "hum", "tap", "readNote", "waiting", "spaceOut"];
+  const IDLE_ROTATION = [
+    "lookAround", "glance", "tiltLeftLookRightUp", "tiltRightLookLeftUp", "quadBlink",
+    "sway", "sigh", "stretch", "lean", "hum", "tap", "readNote", "waiting", "spaceOut",
+  ];
   const IDLE_ROTATE_MS = 14000;
+  // 两种歪头对视动作有时一前一后播放：左歪头看完右上方，接着右歪头看左上方（反之亦然）。
+  const IDLE_TILT_PAIR = {
+    tiltleftlookrightup: "tiltRightLookLeftUp",
+    tiltrightlookleftup: "tiltLeftLookRightUp",
+  };
+  let idleFollowUpId = "", idleFollowUpAt = 0;
   // 微动作：1~2 秒的参数级小动画，插在大动作空档里，幅度偏大以求明显。
   // 目标值按 vendor PARAMS 的范围取；每帧用包络从默认值插值到目标再回弹。
   const MICRO_DEFAULTS = {
@@ -108,8 +117,9 @@
   // 长按摸头：petMix 渐入渐出，避免和表情计时那套混在一起。
   let petting = false;
   let petMix = 0;
-  const TIPTOE_MS = 2600;
-  const TIPTOE_LIFTS = 3;     // 踮三下
+  const TIPTOE_MS = 325;      // 应激式单次弹跳：650ms 再提速 2 倍（原 2600ms 的 1/8）
+  const TIPTOE_LIFTS = 1;     // 只踮一下
+  const TIPTOE_RISE = 0.3;    // 前 30% 弹起，后 70% 落地，形成应激感
   const TIPTOE_PX = 14;       // 每下上抬像素（画布 CSS 像素）
   // 情绪气泡：独立 DOM 层，不进 canvas，不参与 mask 采样与点击命中。
   // 九个气泡槽位里，dots 槽位由 thinking.gif 接管；其余八个仍用 PNG。
@@ -127,6 +137,8 @@
     // 惊讶 / 疑惑 → 感叹号、问号
     surprised: "alert", surprise: "alert", surpriseaction: "alert",
     puzzled: "question", think: "question", tilt: "question", lookaround: "question",
+    tiltleftlookrightup: "question", tiltrightlookleftup: "question",
+    quadblink: "heart",
     // 困倦 → 瞌睡
     sleepy: "zzz", doze: "zzz", halflidded: "zzz", jito: "zzz",
     // 其余符号动作
@@ -189,6 +201,8 @@
     tilt: "tilt", giggle: "giggle", winkaction: "wink", winkraction: "wink", winklaction: "winkL", shyaction: "shy",
     greet: "greet", surpriseaction: "surprise", tiptoe: "tiptoe",
     lookaround: "lookAround", glance: "glance", sway: "sway",
+    tiltleftlookrightup: "tiltLeftLookRightUp", tiltrightlookleftup: "tiltRightLookLeftUp",
+    quadblink: "quadBlink",
     sigh: "sigh", doze: "doze",
     stretch: "stretch", lean: "lean", hum: "hum", readnote: "readNote",
     waiting: "waiting", spaceout: "spaceOut", tapping: "tap",
@@ -196,8 +210,9 @@
   // 用户动作可打断自动动作，回复预览不打断正在播放的用户动作。
   const motionMs = {
     nod: 850, no: 1900, think: 3600, tilt: 2600, giggle: 2200,
-    wink: 2000, winkL: 2000, shy: 3200, greet: 2600, surprise: 2000, tiptoe: 2600,
+    wink: 2000, winkL: 2000, shy: 3200, greet: 2600, surprise: 2000, tiptoe: 325,
     lookAround: 5200, glance: 4600, sway: 4600, sigh: 5600, doze: 7200,
+    tiltLeftLookRightUp: 4200, tiltRightLookLeftUp: 4200, quadBlink: 2600,
     stretch: 6200, lean: 4800, hum: 5600, readNote: 2600,
     waiting: 6400, spaceOut: 7400, tap: 5000,
   };
@@ -929,11 +944,26 @@
       // 平时待机轮播：不依赖运行时的随机 idle，按顺序把「看得见」的动作轮一遍。
       // 说话、思考、摄像头追踪时跳过，避免和实时参数覆盖或情绪动作打架。
       if (autoRotate && state !== "talking" && !thinking && face.weight < 0.001
-          && now >= nextAutoRotate && now >= motionBusyUntil && !document.hidden) {
-        const id = IDLE_ROTATION[idleRotationIndex % IDLE_ROTATION.length];
-        idleRotationIndex += 1;
-        playAction(id, 0, now, null);
-        nextAutoRotate = now + IDLE_ROTATE_MS + Math.random() * 4000;
+          && now >= motionBusyUntil && !document.hidden) {
+        // 上一次歪头排队的“反向歪头”：隔一个短间隔接着播，形成一前一后的组合。
+        if (idleFollowUpId && now >= idleFollowUpAt) {
+          const followUp = idleFollowUpId;
+          idleFollowUpId = "";
+          idleFollowUpAt = 0;
+          playAction(followUp, 0, now, null);
+          nextAutoRotate = Math.max(nextAutoRotate, now + (motionMs[followUp] || 4200) + 1200);
+        } else if (now >= nextAutoRotate) {
+          const id = IDLE_ROTATION[idleRotationIndex % IDLE_ROTATION.length];
+          idleRotationIndex += 1;
+          playAction(id, 0, now, null);
+          // 两种歪头有 45% 概率接上反向的那个；其余动作不排队。
+          const pair = IDLE_TILT_PAIR[id.toLowerCase()];
+          if (pair && Math.random() < 0.45) {
+            idleFollowUpId = pair;
+            idleFollowUpAt = now + (motionMs[id] || 4200) + 350;
+          }
+          nextAutoRotate = now + IDLE_ROTATE_MS + Math.random() * 4000;
+        }
       }
 
       // 只在鼠标确实在附近时才接管 gaze/angle；否则把参数交还给运行时，
@@ -1046,14 +1076,20 @@
         avatar.setVoiceLevel(state === "talking" ? speechLevel(now) : 0);
       }
 
-      // 踮脚尖：整体上抬/落下 TIPTOE_LIFTS 次。用 sin 半波做「抬起→落地」，
+      // 踮脚尖：应激式单次弹跳，总时长 325ms。前 30% 快速弹起（ease-out），
+      // 后 70% 带重力感落地（ease-in），比原来的 sin 半波更急促。
       // 位移走渲染器 setEditorView(panY)，mask 从 canvas 采样会自然跟随。
       if (typeof avatar.setEditorView === "function") {
         if (now < tiptoeUntil) {
           const progress = Math.min(1, (now - tiptoeStart) / TIPTOE_MS);
           const wave = progress * TIPTOE_LIFTS;
           const phase = wave - Math.floor(wave);
-          const lift = Math.sin(phase * Math.PI) * TIPTOE_PX;
+          const envelope = TIPTOE_LIFTS === 1
+            ? (phase < TIPTOE_RISE
+              ? 1 - Math.pow(1 - phase / TIPTOE_RISE, 3)
+              : Math.max(0, 1 - Math.pow((phase - TIPTOE_RISE) / (1 - TIPTOE_RISE), 2)))
+            : Math.sin(phase * Math.PI);
+          const lift = envelope * TIPTOE_PX;
           avatar.setEditorView({ zoom: 1, panX: 0, panY: -lift });
         } else if (tiptoeUntil > 0) {
           avatar.setEditorView({ zoom: 1, panX: 0, panY: 0 });

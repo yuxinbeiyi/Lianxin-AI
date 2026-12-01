@@ -84,6 +84,24 @@ export function SettingsWindow({ id }: { id: SettingsWindowId }) {
     };
   }, [desktopWindow, requestClose]);
 
+  // 复选框等控件获得焦点时，浏览器会把祖先滚动容器滚到可见位置。
+  // global-settings-shell 虽是 overflow:hidden，仍可能被程序滚动，导致标题/卡片整体上移、
+  // 只剩底部按钮可见。这里强制把该容器复位，避免设置面板“变空白”。
+  useEffect(() => {
+    const root = contentRef.current;
+    if (!root) return;
+    const keepShellAtTop = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || !target.classList?.contains("global-settings-shell")) return;
+      if (target.scrollTop || target.scrollLeft) {
+        target.scrollTop = 0;
+        target.scrollLeft = 0;
+      }
+    };
+    root.addEventListener("scroll", keepShellAtTop, true);
+    return () => root.removeEventListener("scroll", keepShellAtTop, true);
+  }, []);
+
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== "http://127.0.0.1:8766") return;

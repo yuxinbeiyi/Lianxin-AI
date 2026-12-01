@@ -32,6 +32,8 @@ const IDLE_REACTIONS: Array<[string, string]> = [
   ["踮脚尖", "tiptoe"], ["叹气", "sigh"], ["打瞌睡", "doze"],
   ["伸懒腰", "stretch"], ["凑近看看", "lean"], ["哼歌", "hum"],
   ["低头轻敲", "tapping"], ["原地等待", "waiting"], ["低头看稿", "readnote"], ["发呆", "spaceout"],
+  ["左歪头看右上", "tiltleftlookrightup"], ["右歪头看左上", "tiltrightlookleftup"],
+  ["连眨四下", "quadblink"],
 ];
 const EXPRESSION_REACTIONS: Array<[string, string]> = [
   ["微笑", "smile"], ["眨眼表情", "wink"], ["害羞表情", "shy"], ["半眯眼", "halfLidded"],
