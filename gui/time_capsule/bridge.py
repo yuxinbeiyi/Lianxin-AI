@@ -60,6 +60,7 @@ class TimeCapsuleBridge(QObject):
             "today": self.db.get_day(day or date.today().isoformat()),
             "user_name": get_user_name(),
             "timeline_count": self.db.timeline_count(),
+            "diary_unread_count": self.db.diary_unread_count(),
             "companion": {},
             "ui_settings": {
                 "timeline_page_size": config.get("timeline_page_size", 15),
@@ -75,6 +76,7 @@ class TimeCapsuleBridge(QObject):
             return {
                 "contribution": self.db.contribution(),
                 "recent_collections": self.db.recent_collections(),
+                "diary_unread_count": self.db.diary_unread_count(),
                 "timeline_page": self.db.timeline_page(
                     1, config.get("timeline_page_size", 15), "all"
                 ),
@@ -519,6 +521,16 @@ class TimeCapsuleBridge(QObject):
         changed = self.db.mark_tree_thread_read(int(note_id))
         return self._json({"ok": True, "changed": changed, **self.db.tree_unread_counts()})
 
+    @pyqtSlot(result=str)
+    def mark_corridor_read(self):
+        """Clear the unread badge when the corridor is actually opened."""
+        changed = self.db.mark_diary_unread_read()
+        return self._json({
+            "ok": True,
+            "changed": changed,
+            "diary_unread_count": self.db.diary_unread_count(),
+        })
+
     def _schedule_tree_reply(self, note_id: int) -> None:
         scheduled_at = time.time() + random.uniform(0, 300)
         self.db.schedule_tree_reply(note_id, scheduled_at)
@@ -593,7 +605,7 @@ class TimeCapsuleBridge(QObject):
         try:
             payload.update({
                 "scheduled_enabled": bool(scheduled_enabled),
-                "scheduled_time": str(scheduled_time or "23:55"),
+                "scheduled_time": str(scheduled_time or "17:55"),
                 "max_messages": max(1, min(200, int(max_messages))),
                 "direction": "earliest" if direction == "earliest" else "latest",
                 "media_directory": str(media_root),
@@ -625,7 +637,7 @@ class TimeCapsuleBridge(QObject):
             return self._json({"ok": False, "error": f"设置内容无法解析：{exc}"})
         return self.save_settings(
             bool(payload.get("scheduled_enabled", True)),
-            str(payload.get("scheduled_time", "23:55")),
+            str(payload.get("scheduled_time", "17:55")),
             int(payload.get("max_messages", 30)),
             str(payload.get("direction", "latest")),
             str(payload.get("media_directory", "")),

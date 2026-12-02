@@ -16,6 +16,7 @@ from utils.paths import get_legacy_memory_dir, get_user_data_dir
 from PyQt5.QtCore import QThread, pyqtSignal
 from config import get_diary_config, save_diary_config, get_api_config
 from brain.agent import AgentCore
+from utils import bridge_log
 
 
 # 数据库路径
@@ -64,6 +65,7 @@ def save_diary(date_str: str, content: str, weather: str, is_red_line: bool, ech
           json.dumps(source_event_ids or [], ensure_ascii=False)))
     conn.commit()
     conn.close()
+    bridge_log.log("日记生成", f"落库 diary.db：{date_str} 内容{len(content)}字", console=False)
     try:
         from brain.interaction_events import record_interaction
         record_interaction(
@@ -86,7 +88,9 @@ def save_diary(date_str: str, content: str, weather: str, is_red_line: bool, ech
             date_str, content, weather=weather, is_red_line=is_red_line,
             echo_text=echo_text, source={"legacy_diary_api": True, "source_event_ids": source_event_ids or []},
         )
+        bridge_log.log("日记生成", f"已镜像到时间长廊：{date_str}")
     except Exception as exc:
+        bridge_log.log("日记生成", f"镜像到时间长廊失败：{date_str} {type(exc).__name__}: {exc}")
         print(f"[时间胶囊] 日记镜像失败: {exc}")
 
 
@@ -199,11 +203,32 @@ def generate_diary_content(messages: List[Dict]) -> Optional[Dict]:
         pass
 
     agent = AgentCore()
+    try:
+        provider = get_api_config().get("provider", "unknown")
+    except Exception:
+        provider = "unknown"
     from brain.persona.runtime import capture_persona_snapshot
     persona_snapshot = capture_persona_snapshot()
     prompt = _build_diary_prompt(messages, persona_snapshot)
+    import time as _time
+    _llm_started = _time.monotonic()
+    bridge_log.log(
+        "日记生成",
+        f"调用 LLM：provider={provider} 模型={getattr(agent, '_model', '?')} "
+        f"素材={len(messages)}条 prompt长度={len(prompt)} timeout=45s max_tokens=2000 thinking=off",
+        console=False,
+    )
+    # 日记是短文本后台任务：单独收窄 max_tokens 与超时，并关闭推理模型的
+    # 思考链（Qwen3.5 等 reasoning 模型默认思考会占满 token、拖到超时）。
+    # 关闭思考若不被 provider 支持会被忽略，不会导致调用失败。
+    diary_max_tokens = 2000
     try:
-        response = agent._call_api_with_retry([{"role": "user", "content": prompt}])
+        response = agent._call_api_with_retry(
+            [{"role": "user", "content": prompt}],
+            timeout=45,
+            max_tokens=diary_max_tokens,
+            extra_body={"enable_thinking": False},
+        )
         message = response.choices[0].message
         response_text = message.content
         # Some OpenAI-compatible providers return content blocks instead of a string.
@@ -238,6 +263,13 @@ def generate_diary_content(messages: List[Dict]) -> Optional[Dict]:
         cfg = get_diary_config()
         max_chars = max(400, min(5000, int(cfg.get("max_chars", 1600) or 1600)))
         result["content"] = str(result.get("content", "")).strip()[:max_chars]
+        bridge_log.log(
+            "日记生成",
+            f"LLM 返回成功：耗时={_time.monotonic() - _llm_started:.1f}s "
+            f"内容{len(result['content'])}字 天气={result.get('weather', '')} "
+            f"有效事件={len(result.get('source_event_ids') or [])}个",
+            console=False,
+        )
         try:
             from utils.memory_guard import log_memory_snapshot
             log_memory_snapshot("write_diary-after")
@@ -246,6 +278,11 @@ def generate_diary_content(messages: List[Dict]) -> Optional[Dict]:
         return result if result["content"] else None
     except Exception as e:
         provider = get_api_config().get("provider", "unknown")
+        bridge_log.log(
+            "日记生成",
+            f"LLM 调用失败：耗时={_time.monotonic() - _llm_started:.1f}s "
+            f"provider={provider} reason={type(e).__name__}: {e}",
+        )
         print(f"[日记] 生成失败 provider={provider}, reason={e}", flush=True)
         try:
             from utils.memory_guard import log_memory_snapshot

@@ -55,10 +55,10 @@ fn read_image_preview(path: String) -> Result<String, String> {
 #[cfg(windows)]
 #[tauri::command]
 fn allow_camera_permission(window: tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() != "pet-live2d" {
+    if !matches!(window.label(), "pet-live2d" | "main") {
         return Ok(());
     }
-    // WebView2 默认拒绝摄像头授权；只给 Live2D 桌宠窗口放行。
+    // WebView2 默认拒绝摄像头授权；Live2D 桌宠窗口与视频通话主窗口放行。
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     };

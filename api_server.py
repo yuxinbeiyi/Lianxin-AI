@@ -869,6 +869,7 @@ class LianxinBridge:
         self._voice = None
         self._voice_lock = threading.RLock()
         self._voice_events = deque(maxlen=100)
+        self._video_call_last_proactive = 0.0
         self._music_events = deque(maxlen=200)
         self._music_watcher = None
         self._music_watcher_lock = threading.RLock()
@@ -1232,7 +1233,9 @@ class LianxinBridge:
                     _image_flow_log(f"observe_capture_failed tool={name} error={exc}")
 
             try:
-                response = agent.chat(text, on_tool_result=_collect_observation)
+                video_context = self._video_call_context_block()
+                chat_text = f"{video_context}\n\n{text}" if video_context else text
+                response = agent.chat(chat_text, on_tool_result=_collect_observation)
                 _attach_observation_to_reply(
                     agent, pending_observation[0], assistant_id_before
                 )
@@ -1401,6 +1404,9 @@ class LianxinBridge:
                     if isinstance(quote, dict) and str(quote.get("content") or "").strip():
                         quote_role = "你" if quote.get("role") == "user" else "莲心"
                         quote_text = f"[用户正在回复此前的{quote_role}消息]\n{str(quote.get('content'))[:12000]}\n[引用消息结束]"
+                    video_context = self._video_call_context_block()
+                    if video_context:
+                        context_parts.append(video_context)
                     agent_text = "\n\n".join(context_parts + ([quote_text] if quote_text else []) + ([user_text] if user_text else []))
                     if not agent_text.strip():
                         agent_text = "请根据你看到的图片自然地回应。"
@@ -3303,6 +3309,91 @@ class LianxinBridge:
             events = [event for event in self._voice_events if int(event["id"]) > int(after)]
         return {"items": events, "latest": events[-1]["id"] if events else int(after)}
 
+    def voice_stt_status(self) -> dict:
+        """只查询 FunASR 当前是否已加载，不触发模型加载。"""
+        from brain.stt_funasr import check_model_status
+        try:
+            info = check_model_status()
+        except Exception as exc:
+            return {"ready": False, "device": "", "reason": str(exc)}
+        return {
+            "ready": bool(info.get("loaded")),
+            "device": str(info.get("device") or ""),
+            "reason": str(info.get("reason") or ""),
+        }
+
+    # ── 视频通话摄像头观察（异步，与语音链路隔离）──────────────
+
+    def video_call_vision(self):
+        from brain.video_call_vision import get_video_call_session
+        return get_video_call_session(
+            on_event=self._video_call_vision_event,
+            on_observation=self._video_call_vision_observation,
+        )
+
+    def _video_call_vision_event(self, event: dict) -> None:
+        with self._voice_lock:
+            self._voice_events.append({**event, "id": time.time_ns()})
+
+    def _video_call_vision_observation(self, observation: dict) -> None:
+        """显著画面变化后的主动搭话候选；默认静默，冷却 45 秒。"""
+        now = time.time()
+        if now - self._video_call_last_proactive < 45:
+            return
+        if self._busy:
+            return
+        try:
+            voice_state = str(self.voice_state().get("state") or "")
+            if voice_state in ("USER_SPEAKING", "PROCESSING", "SPEAKING"):
+                return
+            if self.tts_state().get("speaking"):
+                return
+        except Exception:
+            return
+        try:
+            self.vision_runtime()
+            reactions = self._vision_reactions
+            if reactions is None:
+                return
+            text = str(observation.get("text") or "").strip()
+            if not text:
+                return
+            reactions.handle(f"VIDEO_OBSERVATION|{text}")
+            self._video_call_last_proactive = now
+        except Exception as exc:
+            print(f"[视频观察] 主动搭话失败: {exc}", flush=True)
+
+    def video_call_camera_start(self) -> dict:
+        return self.video_call_vision().start()
+
+    def video_call_camera_stop(self) -> dict:
+        return self.video_call_vision().stop()
+
+    def video_call_camera_frame(self, session_id: str, image: str, captured_at) -> dict:
+        return self.video_call_vision().submit_frame(session_id, image, captured_at)
+
+    def video_call_session(self) -> dict:
+        return self.video_call_vision().snapshot()
+
+    def _video_call_context_block(self) -> str:
+        try:
+            latest = self.video_call_vision().snapshot().get("latestObservation")
+        except Exception:
+            return ""
+        if not latest:
+            return ""
+        text = str(latest.get("text") or "").strip()
+        if not text:
+            return ""
+        age = int(latest.get("ageSeconds") or 0)
+        hint = "；若已超过一分钟，画面可能已变化" if age >= 30 else ""
+        return (
+            "[系统观察：视频通话摄像头最近一次观察到的画面]\n"
+            f"{text}\n"
+            f"（观察于约 {age} 秒前{hint}）\n"
+            "[观察结束]"
+        )
+
     def start_voice(self) -> dict:
         with self._voice_lock:
             if self._voice is not None:
@@ -4449,6 +4540,7 @@ class LianxinBridge:
             "import_photos", "import_collection_file", "import_collection_path", "import_collection_data", "open_collection",
             "toggle_collection_favorite", "add_tree_note", "request_tree_reply", "mark_tree_notifications_read", "mark_tree_thread_read",
             "toggle_tree_favorite", "toggle_tree_archive", "search", "get_settings", "open_media_directory", "get_default_media_directory",
+            "mark_corridor_read",
             "save_settings", "save_settings_payload", "visit_diary", "invite_lianxin", "request_close", "request_minimize", "request_fullscreen",
         }
         if method not in allowed or not isinstance(args, list):
@@ -4575,17 +4667,23 @@ class LianxinBridge:
 
     def _start_time_capsule_diary_generation(self, date_str: str) -> None:
         """Reuse the existing DiaryWorker chain for iframe-triggered generation."""
-        if any(worker.target_date == str(date_str) for worker in self._diary_workers):
+        from time import time
+
+        target = str(date_str)
+        if any(worker.target_date == target for worker in self._diary_workers):
+            bridge_log.log("日记生成", f"跳过：{target} 已有生成任务在进行")
             return
+        bridge_log.log("日记生成", f"收到生成请求：{target}")
         try:
             from brain.interaction_events import InteractionEventStore
             from config import get_diary_config
             from utils.diary import DiaryWorker
 
             history = self.agent().get_history_manager()
+            chat_messages = history.get_messages_by_date(target, owner_only=True)
             messages = [
                 {"role": item["role"], "content": item["content"]}
-                for item in history.get_messages_by_date(str(date_str), owner_only=True)
+                for item in chat_messages
             ]
             config = get_diary_config()
             enabled_features = {
@@ -4594,42 +4692,77 @@ class LianxinBridge:
                 "study_room": config.get("reference_study_room", True),
                 "time_capsule": config.get("reference_time_capsule", True),
             }
-            events = InteractionEventStore().list_for_date(str(date_str), limit=80)
-            events = [event for event in events if enabled_features.get(event.get("feature", ""), True)]
+            events_raw = InteractionEventStore().list_for_date(target, limit=80)
+            events = [event for event in events_raw if enabled_features.get(event.get("feature", ""), True)]
             events = [event for event in events if event.get("importance") != "noise"]
             events.sort(key=lambda event: (event.get("importance") != "important", event.get("occurred_at", "")))
+            usable_events = [event for event in events if event.get("event_type") != "diary_saved"]
             messages.extend(
                 {"role": "system", "source_event_id": event["id"],
                  "content": f"[{event['importance']}][{event['feature']}] {event.get('summary') or event.get('content')}"}
-                for event in events if event.get("event_type") != "diary_saved"
+                for event in usable_events
+            )
+            bridge_log.log(
+                "日记生成",
+                f"素材统计：日期={target} 聊天={len(chat_messages)}条 "
+                f"互动事件={len(events_raw)}条 开关过滤后={len(events)}条 "
+                f"事件可用={len(usable_events)}条 合计素材={len(messages)}条",
+                console=False,
             )
             if not messages:
-                self._emit_time_capsule_generation(str(date_str), False, "当天没有可用于生成日记的内容")
+                bridge_log.log("日记生成", f"终止：{target} 没有可用素材，未调用 LLM")
+                self._emit_time_capsule_generation(target, False, "当天没有可用于生成日记的内容")
                 return
             maximum = int(config.get("max_messages", 30))
-            selected = messages[:maximum] if config.get("direction") == "earliest" else messages[-maximum:]
-            worker = DiaryWorker(str(date_str), selected)
+            direction = "earliest" if config.get("direction") == "earliest" else "latest"
+            selected = messages[:maximum] if direction == "earliest" else messages[-maximum:]
+            worker = DiaryWorker(target, selected)
+            worker._started_at = time()
             self._diary_workers.add(worker)
             worker.finished.connect(
                 lambda success, result, current=worker: self._on_time_capsule_diary_finished(
-                    current, str(date_str), bool(success), str(result)
+                    current, target, bool(success), str(result)
                 )
+            )
+            bridge_log.log(
+                "日记生成",
+                f"启动后台任务：{target} 选中{len(selected)}条（取样={direction} 上限={maximum}），等待 LLM 返回",
             )
             worker.start()
         except Exception as exc:
-            self._emit_time_capsule_generation(str(date_str), False, str(exc))
+            bridge_log.log("日记生成", f"异常：{target} {type(exc).__name__}: {exc}")
+            self._emit_time_capsule_generation(target, False, str(exc))
 
     def _on_time_capsule_diary_finished(self, worker, date_str: str, success: bool, result: str) -> None:
+        from time import time
+
         self._diary_workers.discard(worker)
+        started = getattr(worker, "_started_at", 0.0)
+        elapsed = f"{time() - started:.1f}s" if started else "未知"
+        if success:
+            bridge_log.log("日记生成", f"任务完成：{date_str} 耗时={elapsed} 结果=成功，正在写入时间长廊")
+        else:
+            bridge_log.log("日记生成", f"任务失败：{date_str} 耗时={elapsed} 原因={str(result)[:200]}")
         self._emit_time_capsule_generation(date_str, success, "" if success else result)
 
     def _emit_time_capsule_generation(self, date_str: str, success: bool, error: str) -> None:
         with self._time_capsule_lock:
             capsule = self._time_capsule_bridge
+        bridge_log.log(
+            "日记生成",
+            f"推送结果：{date_str} success={success} "
+            f"bridge={'在线' if capsule is not None else '未创建（无界面监听）'}"
+            + (f" error={str(error)[:120]}" if error else ""),
+            console=False,
+        )
         if capsule is not None:
-            capsule.generation_completed.emit(str(date_str), bool(success), str(error or ""))
+            # 先推送落库后的状态，再发完成事件；完成提示才不会被状态重绘覆盖。
             capsule.emit_state(str(date_str))
+            capsule.generation_completed.emit(str(date_str), bool(success), str(error or ""))
             capsule.emit_page_state("today")
+            if success:
+                # 日记已经写入时间长廊；必须让已加载的长廊页重新取数。
+                capsule.emit_page_state("corridor")
 
     def five_axis(self) -> dict:
         try:
@@ -4834,7 +4967,7 @@ class LianxinProactiveRuntime:
         self._ready.wait(timeout=60)
 
     def _run(self):
-        from PyQt5.QtCore import QEventLoop
+        from PyQt5.QtCore import QEventLoop, QTimer
         from utils.proactive_chat import ProactiveChatScheduler  # noqa: F401
         from utils.duty_scheduler import DutyScheduler, ProactiveDuty, BilibiliReplyDuty, TreeHoleReplyDuty, register_duty
         from gui.proactive_controller import ProactivePresentationController
@@ -4902,6 +5035,16 @@ class LianxinProactiveRuntime:
             pass
         duty.start()
 
+        # 时间胶囊的定时写日记：复用同一个 Qt 线程的 60s 心跳，不新开进程。
+        from gui.time_capsule.database import TimeCapsuleDatabase
+        self._diary_check_db = TimeCapsuleDatabase()
+        self._last_scheduled_diary_date = ""
+        self._diary_timer = QTimer()
+        self._diary_timer.setInterval(60_000)
+        self._diary_timer.timeout.connect(self._check_scheduled_diary)
+        self._diary_timer.start()
+        QTimer.singleShot(0, self._check_scheduled_diary)
+
         self._duty_scheduler = duty
         self._scheduler = scheduler
         self._relay = relay
@@ -4931,6 +5074,38 @@ class LianxinProactiveRuntime:
             request["result"] = {"ok": False, "error": str(exc)}
         finally:
             request["done"].set()
+
+    def _check_scheduled_diary(self) -> None:
+        """按时间胶囊设置里的每日时间自动整理当天日记（每天至多一次）。"""
+        try:
+            from datetime import datetime
+            from config import get_diary_config
+
+            config = get_diary_config()
+            if not config.get("scheduled_enabled"):
+                return
+            raw_time = str(config.get("scheduled_time") or "17:55")
+            try:
+                hour, minute = (int(part) for part in raw_time.split(":")[:2])
+            except (TypeError, ValueError):
+                hour, minute = 17, 55
+            now = datetime.now().astimezone()
+            if (now.hour, now.minute) < (hour, minute):
+                return
+            today = now.date().isoformat()
+            if getattr(self, "_last_scheduled_diary_date", "") == today:
+                return
+            self._last_scheduled_diary_date = today
+            try:
+                day_data = self._diary_check_db.get_day(today) if getattr(self, "_diary_check_db", None) else {}
+            except Exception:
+                day_data = {}
+            if str((day_data or {}).get("lianxin_content") or "").strip():
+                return
+            bridge_log.log("定时日记", f"触发 {today} 的自动整理（设定 {hour:02d}:{minute:02d}）")
+            self._bridge._start_time_capsule_diary_generation(today)
+        except Exception as exc:
+            bridge_log.log("定时日记", f"检查失败：{type(exc).__name__}: {exc}")
 
     def trigger(self, mode: str = "normal", action: str = "") -> dict:
         relay = self._relay
@@ -5794,6 +5969,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/voice/events":
                 query = parse_qs(urlparse(self.path).query)
                 return self._send(bridge.voice_events(int((query.get("after") or [0])[0])))
+            if path == "/api/voice/stt/status":
+                return self._send(bridge.voice_stt_status())
+            if path == "/api/video-call/session":
+                return self._send(bridge.video_call_session())
             if path == "/api/tools/events":
                 query = parse_qs(urlparse(self.path).query)
                 return self._send(bridge.tool_events(int((query.get("after") or [0])[0])))
@@ -6127,6 +6306,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(bridge.stop_voice())
             if path == "/api/voice/mic":
                 return self._send(bridge.set_voice_mic(bool(body.get("muted", False))))
+            if path == "/api/video-call/camera/start":
+                return self._send(bridge.video_call_camera_start())
+            if path == "/api/video-call/camera/stop":
+                return self._send(bridge.video_call_camera_stop())
+            if path == "/api/video-call/camera/frame":
+                return self._send(bridge.video_call_camera_frame(
+                    str(body.get("sessionId") or ""),
+                    str(body.get("image") or ""),
+                    body.get("capturedAt"),
+                ))
             if path == "/api/voice/input/start":
                 return self._send(bridge.start_voice_input())
             if path == "/api/voice/input/stop":

@@ -76,6 +76,26 @@ function updateTreeBadges(data = state || {}) {
   updateBadge('#tree-replies-badge', data.tree_reply_unread_count);
 }
 
+function updateNavBadges(data = state || {}) {
+  updateTreeBadges(data);
+  updateBadge('#corridor-badge', data.diary_unread_count);
+}
+
+let corridorReadPending = false;
+async function markCorridorRead() {
+  if (corridorReadPending || activePage !== 'corridor') return;
+  corridorReadPending = true;
+  try {
+    const result = await call('mark_corridor_read');
+    if (result?.ok) {
+      state = { ...(state || {}), ...result };
+      updateNavBadges(state);
+    }
+  } finally {
+    corridorReadPending = false;
+  }
+}
+
 window.addEventListener('error', event => reportFrontendError(event.error || event.message, '脚本异常'));
 window.addEventListener('unhandledrejection', event => reportFrontendError(event.reason, '异步异常'));
 
@@ -144,7 +164,7 @@ function switchPage(page) {
 function render(data) {
   state = { ...(state || {}), ...(data || {}) };
   if (!state) return;
-  updateTreeBadges(state);
+  updateNavBadges(state);
   renderToday(state.today || {});
   const companion = state.companion || {};
   q('#companion-message').textContent = companion.message || '我会在这里陪你慢慢看。';
@@ -175,7 +195,7 @@ async function loadPage(page, force = false) {
 
 function applyPageState(page, data) {
   state = { ...(state || {}), ...(data || {}) };
-  updateTreeBadges(state);
+  updateNavBadges(state);
   loadedPages.add(page);
   dirtyPages.delete(page);
   if (activePage === page) renderPage(page);
@@ -187,6 +207,7 @@ function renderPage(page) {
     renderContribution(state.contribution || {});
     renderCollections(q('#featured-collections'), state.recent_collections || [], true);
     renderTimeline(state.timeline_page || { items: [] });
+    void markCorridorRead();
   } else if (page === 'tree') {
     renderTree(state.tree_page || { items: [] });
   } else if (page === 'museum') {
@@ -998,6 +1019,8 @@ function bindEvents() {
     const button = event.currentTarget;
     button.disabled = true;
     button.querySelector('span').textContent = '正在整理今天的日记';
+    const note = q('#seal-note');
+    if (note) note.textContent = '莲心正在整理今天的记录……';
     const result = await call('request_diary_generation', currentDay);
     if (!result || result.ok === false) {
       button.disabled = false;
@@ -1060,7 +1083,7 @@ async function openSettings() {
       return;
     }
     q('#scheduled-enabled').checked = Boolean(settings.scheduled_enabled);
-    q('#scheduled-time').value = settings.scheduled_time || '23:55';
+    q('#scheduled-time').value = settings.scheduled_time || '17:55';
     q('#max-messages').value = settings.max_messages || 30;
     q('#message-direction').value = settings.direction || 'latest';
     q('#media-directory').value = settings.media_directory || '';
@@ -1088,7 +1111,7 @@ async function saveSettings() {
   q('#settings-status').textContent = '正在保存……';
   const payload = {
     scheduled_enabled: q('#scheduled-enabled').checked,
-    scheduled_time: q('#scheduled-time').value || '23:55',
+    scheduled_time: q('#scheduled-time').value || '17:55',
     max_messages: Number(q('#max-messages').value || 30),
     direction: q('#message-direction').value,
     media_directory: q('#media-directory').value,
@@ -1170,14 +1193,25 @@ function initialize() {
       console.info('[TimeCapsule] QWebChannel connected');
       bridge.state_changed.connect(payload => render(parse(payload)));
       bridge.generation_completed.connect((day, success, error) => {
-        if (day !== currentDay) return;
+        const isToday = day === currentDay;
         const button = q('#request-diary');
-        if (button) {
+        if (isToday && button) {
           button.disabled = false;
           button.querySelector('span').textContent = success ? '重新整理今天的日记' : '请莲心写日记';
         }
-        if (!success && error) showToast(error);
-        if (success) showToast('莲心的日记已经写好了。');
+        const note = q('#seal-note');
+        if (!success) {
+          const message = /没有可用于生成日记的内容|无可用素材/.test(error || '')
+            ? '今天还没有可整理的对话或互动，先和莲心聊聊吧'
+            : (error || '日记整理失败，请稍后重试');
+          if (note) note.textContent = message;
+          showToast(message);
+        } else {
+          dirtyPages.add('corridor');
+          if (activePage === 'corridor') loadPage('corridor', true);
+          if (note) note.textContent = '新的日记已经记录于时间长廊';
+          showToast('新的日记已经记录于时间长廊');
+        }
       });
       bridge.page_state_changed.connect((page, payload) => applyPageState(page, parse(payload)));
       bridge.page_invalidated.connect(page => {

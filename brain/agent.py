@@ -5231,21 +5231,30 @@ class AgentCore:
         return self._execution_notice('task_limit_reached', '本次任务达到执行上限，已停止继续调用工具。', state='failed', fallback="（任务过于复杂，已达到工具调用上限。请尝试拆分为更小的任务分步完成。）")
         
 
-    def _call_api_with_retry(self, messages, max_retries=3, initial_delay=1.0):
-        """带重试机制的 API 调用，仅用于非工具调用的纯文本请求（如日记生成）。"""
+    def _call_api_with_retry(self, messages, max_retries=2, initial_delay=1.0,
+                             *, timeout=45, max_tokens=None, extra_body=None):
+        """带重试机制的 API 调用，仅用于非工具调用的纯文本请求（如日记生成）。
+
+        日记等轻量后台任务默认使用较短超时与较少重试，避免推理模型（如
+        Qwen3.5-27B）在 4096 max_tokens 下长时间占用后台线程；调用方可通过
+        ``extra_body={"enable_thinking": False}`` 关闭思考链进一步加速。
+        """
         import time
         last_exception = None
         delay = initial_delay
         for attempt in range(max_retries):
             try:
-                response = litellm.completion(
+                kwargs = dict(
                     model=self._model,
-                    max_tokens=self._max_tokens,
+                    max_tokens=int(max_tokens) if max_tokens else self._max_tokens,
                     messages=_system_first_messages(messages),
                     api_key=self._api_key,
                     api_base=self._api_base,
-                    timeout=90,
+                    timeout=timeout,
                 )
+                if extra_body:
+                    kwargs["extra_body"] = extra_body
+                response = litellm.completion(**kwargs)
                 return response
             except Exception as e:
                 last_exception = e

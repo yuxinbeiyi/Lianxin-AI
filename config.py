@@ -1404,7 +1404,7 @@ _DIARY_DEFAULTS = {
     "direction": "latest",          # "earliest" 或 "latest"
     "max_messages": 30,             # 1~50
     "scheduled_enabled": True,      # 是否启用定时写日记
-    "scheduled_time": "23:55",      # 定时时间，字符串格式 "HH:MM"
+    "scheduled_time": "17:55",      # 定时时间，字符串格式 "HH:MM"
 }
 
 def get_diary_config() -> dict:

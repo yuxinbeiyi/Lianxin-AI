@@ -138,6 +138,18 @@ def build_reaction(event: str) -> dict | None:
             on_speaking="skip",
         )
 
+    if name == "VIDEO_OBSERVATION":
+        return _reaction(
+            event_text=(
+                "你刚刚通过视频通话摄像头看到了用户当前的画面，事实如下："
+                f"{payload}。"
+                "如果其中有值得自然提及的变化，就用一句话轻松地告诉用户；"
+                "如果没有必要开口，就只说‘我看到了’。不要猜测用户意图。"
+            ),
+            fallbacks=["我看到了。"],
+            on_speaking="skip",
+        )
+
     return None
 
 

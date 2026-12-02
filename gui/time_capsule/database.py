@@ -130,6 +130,13 @@ class TimeCapsuleDatabase:
                 );
                 CREATE INDEX IF NOT EXISTS idx_tree_notifications_unread
                     ON tree_hole_notifications(read_at, notification_type, created_at DESC);
+                CREATE TABLE IF NOT EXISTS diary_unread_notifications (
+                    date TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    read_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_diary_unread
+                    ON diary_unread_notifications(read_at, created_at DESC);
                 CREATE TABLE IF NOT EXISTS capsule_memories (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     title TEXT NOT NULL,
@@ -271,12 +278,21 @@ class TimeCapsuleDatabase:
 
     def save_lianxin_content(self, day: str, content: str, *, weather: str = "",
                              is_red_line: bool = False, echo_text: str = "",
-                             source: dict | None = None) -> dict:
+                             source: dict | None = None,
+                             mark_unread: bool = True) -> dict:
+        previous = ""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT lianxin_content FROM capsule_days WHERE date = ?", (day,)
+            ).fetchone()
+            previous = str((row["lianxin_content"] if row else "") or "")
         result = self._save_content(
             day, "lianxin", content, weather=str(weather or ""),
             is_red_line=int(bool(is_red_line)), echo_text=str(echo_text or ""),
             source_json=json.dumps(source or {}, ensure_ascii=False),
         )
+        if mark_unread and str(content or "").strip() and str(content) != previous:
+            self.mark_diary_unread(day)
         if echo_text and not any(
             trace["author"] == "lianxin" and trace["content"] == echo_text
             for trace in result.get("traces", [])
@@ -641,6 +657,36 @@ class TimeCapsuleDatabase:
                    WHERE read_at='' AND notification_type='reply'"""
             ).fetchone()["count"]
         return {"tree_unread_count": int(total or 0), "tree_reply_unread_count": int(replies or 0)}
+
+    def mark_diary_unread(self, day: str) -> None:
+        """Mark a newly written lianxin diary as unseen in the corridor."""
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO diary_unread_notifications(date, created_at, read_at)
+                   VALUES (?, ?, '')
+                   ON CONFLICT(date) DO UPDATE SET created_at=excluded.created_at, read_at=''""",
+                (str(day), _now()),
+            )
+
+    def diary_unread_count(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS count FROM diary_unread_notifications WHERE read_at=''"
+            ).fetchone()
+        return int(row["count"] or 0)
+
+    def mark_diary_unread_read(self, day: str | None = None) -> int:
+        clause = "read_at=''"
+        params: list = []
+        if day:
+            clause += " AND date=?"
+            params.append(str(day))
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE diary_unread_notifications SET read_at=? WHERE {clause}",
+                [_now(), *params],
+            )
+            return int(cursor.rowcount or 0)
 
     def mark_tree_notifications_read(self, note_id: int | None = None,
                                      notification_type: str | None = None) -> int:
@@ -1046,6 +1092,7 @@ class TimeCapsuleDatabase:
                     is_red_line=bool(payload.get("is_red_line", 0)),
                     echo_text=str(payload.get("echo_text", "") or ""),
                     source={"legacy_diary": str(source)},
+                    mark_unread=False,
                 )
                 if int(payload.get("status", 1) or 0):
                     self.seal_day(str(payload.get("date", "")))
