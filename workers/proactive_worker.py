@@ -13,7 +13,9 @@ from typing import Optional
 
 from PyQt5.QtCore import QThread, pyqtSignal
 from openai import OpenAI
-from config import get_api_config, get_agnes_config
+from config import (
+    get_api_config, get_agnes_config, supports_thinking_mode, is_thinking_param_error,
+)
 from brain.graph_memory import list_all_facts, ALL_CATEGORIES
 from memory.history_manager import HistoryManager
 from utils.settings import get_settings
@@ -530,8 +532,38 @@ class ProactiveWorker(QThread):
 
     @staticmethod
     def _fast_text_options(model) -> dict:
-        """Qwen3 默认开思考链，一句主动消息要几十秒；显式关闭以缩短等待。"""
-        return {"extra_body": {"enable_thinking": False}} if "qwen3" in str(model or "").lower() else {}
+        """按 API Key 配置决定是否向主动消息请求附加思考模式参数。"""
+        try:
+            cfg = get_api_config()
+        except Exception:
+            cfg = {}
+        if not supports_thinking_mode(
+            model,
+            provider=cfg.get("provider", "deepseek"),
+            api_format=cfg.get("api_format", "openai"),
+        ):
+            return {}
+        return {"extra_body": {"enable_thinking": bool(cfg.get("enable_thinking", False))}}
+
+    @staticmethod
+    def _chat_create(client, model, messages, *, max_tokens: int, timeout: int):
+        """OpenAI SDK 请求入口：供应商拒绝思考参数时回退默认调用。"""
+        options = ProactiveWorker._fast_text_options(model)
+        try:
+            return client.chat.completions.create(
+                model=model, max_tokens=max_tokens, messages=messages,
+                timeout=timeout, **options,
+            )
+        except Exception as exc:
+            if not options or not is_thinking_param_error(exc):
+                raise
+            print(
+                f"[主动聊天] 模型 {model} 不接受 enable_thinking，已回退默认调用",
+                flush=True,
+            )
+            return client.chat.completions.create(
+                model=model, max_tokens=max_tokens, messages=messages, timeout=timeout,
+            )
 
     def _generate(self, context: str, is_observation: bool = False,
                   is_shoulder_explore: bool = False) -> str:
@@ -582,9 +614,8 @@ class ProactiveWorker(QThread):
         # ── 第 1 轮：正常生成 ──
         message = None
         try:
-            response = client.chat.completions.create(
-                model=model, max_tokens=768, messages=messages, timeout=120,
-                **self._fast_text_options(model),
+            response = self._chat_create(
+                client, model, messages, max_tokens=768, timeout=120,
             )
         except Exception as exc:
             # 首轮超时也要继续走精简重试，否则整轮既无回复也无图片。
@@ -635,9 +666,8 @@ class ProactiveWorker(QThread):
                             "tool_call_id": tr["id"],
                             "content": tr["content"],
                         })
-                    retry = client.chat.completions.create(
-                        model=model, max_tokens=768, messages=messages, timeout=120,
-                        **self._fast_text_options(model),
+                    retry = self._chat_create(
+                        client, model, messages, max_tokens=768, timeout=120,
                     )
                     text = self._response_text(retry.choices[0].message)
                     if text:
@@ -661,9 +691,8 @@ class ProactiveWorker(QThread):
             },
         ]
         try:
-            retry = client.chat.completions.create(
-                model=model, max_tokens=512, messages=fallback_messages, timeout=60,
-                **self._fast_text_options(model),
+            retry = self._chat_create(
+                client, model, fallback_messages, max_tokens=512, timeout=60,
             )
             text = self._response_text(retry.choices[0].message)
             if text:
@@ -699,15 +728,15 @@ class ProactiveWorker(QThread):
                 f"原句：{partial}\n"
                 f"画面上下文：{context[:1200]}"
             )
-            response = client.chat.completions.create(
-                model=model,
-                max_tokens=256,
-                messages=[
+            response = ProactiveWorker._chat_create(
+                client,
+                model,
+                [
                     {"role": "system", "content": "你负责修复被截断的中文主动观察回复。"},
                     {"role": "user", "content": repair_prompt},
                 ],
+                max_tokens=256,
                 timeout=60,
-                **ProactiveWorker._fast_text_options(model),
             )
             repaired = str(
                 getattr(response.choices[0].message, "content", "") or ""

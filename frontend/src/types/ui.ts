@@ -36,4 +36,5 @@ export type Message = {
   fileName?: string;
   fileSize?: number;
   attachments?: Array<{ kind: "image" | "file"; fileName: string; path?: string }>;
+  streaming?: boolean;
 };

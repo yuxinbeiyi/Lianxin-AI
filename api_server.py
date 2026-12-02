@@ -970,6 +970,7 @@ class LianxinBridge:
             "sessionId": getattr(agent, "_session_id", None),
             "busy": self._busy,
             "source": "python-core",
+            "streamingOutput": bool(getattr(agent, "_stream_output", True)),
             "petOpenRequest": pet_open_request,
         }
 
@@ -1295,6 +1296,8 @@ class LianxinBridge:
 
         events = Queue()
         agent = self.agent()
+        stream_output = bool(getattr(agent, "_stream_output", True))
+        last_stream_len = [0]
         trace_id = uuid.uuid4().hex[:12]
         _image_flow_log(
             f"request trace={trace_id} session={getattr(agent, '_session_id', None)} "
@@ -1309,6 +1312,20 @@ class LianxinBridge:
             # AgentCore enters a model round even for ordinary text replies.
             # The legacy UI creates its debug group only after a real tool call.
             pending_tool_round[0] = int(round_num)
+            # 新一轮模型输出与上一轮无关，前端会丢弃旧的临时流式气泡。
+            last_stream_len[0] = 0
+            if stream_output:
+                events.put({"type": "stream_round_start", "round": int(round_num)})
+
+        def on_chunk(text_so_far):
+            if not stream_output:
+                return
+            value = str(text_so_far or "")
+            delta = value[last_stream_len[0]:]
+            if not delta:
+                return
+            last_stream_len[0] = len(value)
+            events.put({"type": "delta", "content": delta})
 
         def on_tool_call(name, args):
             round_num = pending_tool_round[0]
@@ -1427,6 +1444,7 @@ class LianxinBridge:
                         on_round_start=on_round_start,
                         on_tool_call=on_tool_call,
                         on_tool_result=on_tool_result,
+                        on_chunk=on_chunk if stream_output else None,
                         request_metadata={
                             "force_memory_activation": True,
                         } if isinstance(request_metadata, dict)
@@ -1467,6 +1485,7 @@ class LianxinBridge:
                         )
                     events.put({
                         "type": "completed", "sessionId": agent._session_id,
+                        "streamed": stream_output,
                         "message": {"role": "assistant", "content": response or ""},
                     })
                 except Exception as exc:

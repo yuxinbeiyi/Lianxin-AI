@@ -52,7 +52,13 @@ class TreeHoleReplyWorker(QThread):
             agent = self.agent
             if agent is None:
                 raise RuntimeError("当前没有可用的模型代理")
-            response = agent._call_api_with_retry([{"role": "user", "content": prompt}])
+            # 树洞回应是 40–180 字的短文本，与日记生成一样使用收窄的
+            # max_tokens / 超时；思考模式沿用 API Key 配置中的聊天开关。
+            response = agent._call_api_with_retry(
+                [{"role": "user", "content": prompt}],
+                timeout=45,
+                max_tokens=800,
+            )
             text = str(response.choices[0].message.content or "").strip()
             if not text:
                 raise ValueError("模型返回了空的树洞回应")

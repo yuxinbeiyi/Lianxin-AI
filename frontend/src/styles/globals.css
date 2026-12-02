@@ -84,6 +84,8 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
 .message-bubble { padding: 14px 16px; border: 1px solid rgba(157,214,205,.16); border-radius: 14px 14px 14px 4px; background: rgba(18, 37, 46, .76); box-shadow: 0 10px 28px rgba(0,0,0,.1); line-height: 1.75; font-size: 13px; }
 .message-bubble p { margin: 0 0 7px; white-space: pre-wrap; }
 .message-bubble p:last-child { margin-bottom: 0; }
+.message-bubble.is-streaming::after { content: ""; display: inline-block; width: 6px; height: 14px; margin-left: 3px; vertical-align: -2px; border-radius: 1px; background: rgba(157,214,205,.85); animation: lianxin-stream-cursor .9s steps(2, start) infinite; }
+@keyframes lianxin-stream-cursor { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
 .message-actions { display: flex; gap: 4px; margin-top: 9px; opacity: .55; }
 .message-actions button { padding: 2px 5px; color: var(--lx-text-muted); border: 0; border-radius: 4px; background: transparent; font-size: 10px; }
 .message-actions button:hover { color: var(--lx-text); background: rgba(157,214,205,.12); }

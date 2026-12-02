@@ -215,19 +215,18 @@ def generate_diary_content(messages: List[Dict]) -> Optional[Dict]:
     bridge_log.log(
         "日记生成",
         f"调用 LLM：provider={provider} 模型={getattr(agent, '_model', '?')} "
-        f"素材={len(messages)}条 prompt长度={len(prompt)} timeout=45s max_tokens=2000 thinking=off",
+        f"素材={len(messages)}条 prompt长度={len(prompt)} timeout=45s max_tokens=2000 "
+        f"thinking={'on' if getattr(agent, '_enable_thinking', False) else 'off'}",
         console=False,
     )
-    # 日记是短文本后台任务：单独收窄 max_tokens 与超时，并关闭推理模型的
-    # 思考链（Qwen3.5 等 reasoning 模型默认思考会占满 token、拖到超时）。
-    # 关闭思考若不被 provider 支持会被忽略，不会导致调用失败。
+    # 日记是短文本后台任务：单独收窄 max_tokens 与超时。思考模式沿用 API Key
+    # 配置中的聊天开关，由 AgentCore 在不支持该参数的模型上自动回退默认调用。
     diary_max_tokens = 2000
     try:
         response = agent._call_api_with_retry(
             [{"role": "user", "content": prompt}],
             timeout=45,
             max_tokens=diary_max_tokens,
-            extra_body={"enable_thinking": False},
         )
         message = response.choices[0].message
         response_text = message.content

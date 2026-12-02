@@ -179,6 +179,12 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
             </>}
             {provider === "agnes" && <Card title="Agnes AI 聊天" hint="此密钥同时供创作视频使用；创作生图未设置专用 Key 时也会回退至此。">{secret("agnes", "api_key", "Agnes API Key")}{field("agnes", "model", "聊天模型")}{field("deepseek", "max_tokens", "最大输出 tokens", { number: true, min: 512, max: 32768, step: 512 })}{modelPicker()}</Card>}
             {provider === "local" && <Card title="Ollama 本地模型" hint="请先启动 Ollama。本地聊天沿用原有纯聊天能力，不启用云端工具链；路由模型留空回退到规则路由。">{field("deepseek", "local_base_url", "Ollama 地址")}{field("deepseek", "local_model_name", "聊天模型")}{field("deepseek", "router_model", "路由模型（可选）", { placeholder: "留空使用规则路由" })}{modelPicker()}</Card>}
+            <Card title="聊天思考模式" hint="默认关闭以加快回复；仅对支持 enable_thinking 的模型生效，不支持的模型即使开启也会走默认调用。">
+              {toggle("deepseek", "enable_thinking", "启用思考模式", "影响主聊天、主动消息与后台日记等共用这条聊天线路的请求；保存并应用后立即生效。")}
+            </Card>
+            <Card title="主界面流式输出" hint="开启后主界面边生成边显示回复；关闭时等模型生成完整回复后再显示。">
+              {toggle("deepseek", "streaming_output", "启用流式输出", "与分段发送叠加：按句子边界逐段冒出气泡，未完成的句子实时逐字更新。")}
+            </Card>
           </>}
           {active === "qq_bridge" && <Card title="NapCat QQ 桥接" hint="先在 NapCat 中启用 OneBot WebSocket。独立 QQ 设置页的语音、分段、时序与令牌不会被此处覆盖。">{field("qq_bridge", "qq_account", "机器人 QQ 号")}{field("qq_bridge", "ws_url", "WebSocket 地址")}{field("qq_bridge", "owner_qq", "主人 QQ 号")}{field("qq_bridge", "owner_name", "主人的称呼")}{toggle("qq_bridge", "enabled", "程序启动时自动连接 QQ", "保存后更新桥接参数；不会因测试而自动连接。")}</Card>}
           {active === "siliconflow" && <>

@@ -891,7 +891,7 @@ function MessageItem({
           <span>{message.time}</span>
         </div>
         <div
-          className={`message-bubble ${message.role === "user" ? "user-bubble" : ""}`}
+          className={`message-bubble ${message.role === "user" ? "user-bubble" : ""} ${message.streaming ? "is-streaming" : ""}`}
           onContextMenu={(event) => {
             event.preventDefault();
             onContextMenu?.(event, message);
@@ -1096,32 +1096,59 @@ function ChatWorkspace({
   const [hiddenMessageIds, setHiddenMessageIds] = useState<Set<string>>(
     new Set(),
   );
-  // 每个锚点位置上要渲染的工具信息栏（同一锚点多轮时按时间顺序排列）
+  // 每个锚点位置上要渲染的工具信息栏（同一锚点多轮时按时间顺序排列）。
+  // 锚点越界的卡片（流式临时气泡增删导致消息数收缩）钳制到最后一条助手
+  // 回复之前，避免决策/工具卡片掉到回复下方。
+  const lastAssistantIndex = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--)
+      if (messages[i].role === "assistant") return i;
+    return -1;
+  }, [messages]);
   const toolBlocksByAnchor = useMemo(() => {
     const map = new Map<number, ToolRoundState[]>();
+    const ceiling = lastAssistantIndex >= 0 ? lastAssistantIndex : messages.length;
     for (const block of toolRounds) {
-      const list = map.get(block.anchorIndex);
+      const anchor = block.anchorIndex >= messages.length
+        ? Math.max(0, ceiling)
+        : block.anchorIndex;
+      const list = map.get(anchor);
       if (list) list.push(block);
-      else map.set(block.anchorIndex, [block]);
+      else map.set(anchor, [block]);
     }
     return map;
-  }, [toolRounds]);
+  }, [toolRounds, messages.length, lastAssistantIndex]);
+  // 只有会话里还没有助手回复（首轮工具调用等待中）时才把卡片挂在队尾。
   const trailingToolBlocks = useMemo(
-    () => toolRounds.filter((block) => block.anchorIndex >= messages.length),
-    [toolRounds, messages.length],
+    () => lastAssistantIndex < 0
+      ? toolRounds.filter((block) => block.anchorIndex >= messages.length)
+      : [],
+    [toolRounds, messages.length, lastAssistantIndex],
   );
   const fileInput = useRef<HTMLInputElement | null>(null);
   const allFileInput = useRef<HTMLInputElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
   const [nearBottom, setNearBottom] = useState(true);
-  const handleExecutionNoticesChange = useCallback(() => {
-    if (!nearBottomRef.current) return;
-    requestAnimationFrame(() => {
-      const viewport = viewportRef.current;
-      if (viewport) viewport.scrollTo({ top: viewport.scrollHeight, behavior: "auto" });
+  const stickRafRef = useRef(0);
+  const ignoreNextScrollRef = useRef(false);
+  // 自动跟随的统一入口：流式逐字更新、思考中指示器、工具卡片都会改变内容
+  // 高度，若各自触发滚动会互相打断。这里把同一帧内的请求合并成一次瞬时滚动。
+  const scheduleStickToBottom = useCallback(() => {
+    if (stickRafRef.current) return;
+    stickRafRef.current = requestAnimationFrame(() => {
+      stickRafRef.current = 0;
+      const el = viewportRef.current;
+      if (!el || !nearBottomRef.current) return;
+      const target = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(el.scrollTop - target) < 1) return;
+      // 程序滚动也会触发 onScroll，标记这一次不要当成用户主动上滑。
+      ignoreNextScrollRef.current = true;
+      el.scrollTop = target;
     });
   }, []);
+  const handleExecutionNoticesChange = useCallback(() => {
+    scheduleStickToBottom();
+  }, [scheduleStickToBottom]);
   useEffect(() => {
     if (!searchTargetId) return;
     const target = viewportRef.current?.querySelector<HTMLElement>(
@@ -1129,32 +1156,47 @@ function ChatWorkspace({
     );
     target?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [searchTargetId]);
-  const scrollToBottom = (behavior: ScrollBehavior = "auto") => {
-    const el = viewportRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-  };
   const handleScroll = () => {
+    if (ignoreNextScrollRef.current) {
+      ignoreNextScrollRef.current = false;
+      nearBottomRef.current = true;
+      setNearBottom(true);
+      return;
+    }
     const el = viewportRef.current;
     if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+    // 滞回阈值：贴底时用大阈值、离开后用小阈值，避免在临界点反复翻转
+    // 「回到底部」按钮导致闪烁。
+    const threshold = nearBottomRef.current ? 140 : 60;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
     nearBottomRef.current = near;
     setNearBottom(near);
   };
   useEffect(() => {
-    if (nearBottomRef.current)
-      requestAnimationFrame(() => scrollToBottom("auto"));
-  }, [messages]);
+    scheduleStickToBottom();
+  }, [messages, scheduleStickToBottom]);
+  // 思考中指示器的出现/消失、工具卡片插入等高度变化不经过 messages，
+  // 用 ResizeObserver 统一跟随，避免内容变高后停在半空再突然跳到底。
+  useEffect(() => {
+    const list = viewportRef.current?.querySelector<HTMLElement>(".message-list");
+    if (!list || typeof ResizeObserver === "undefined") return;
+    let lastHeight = list.getBoundingClientRect().height;
+    const observer = new ResizeObserver(() => {
+      const height = list.getBoundingClientRect().height;
+      if (Math.abs(height - lastHeight) < 1) return;
+      lastHeight = height;
+      scheduleStickToBottom();
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [scheduleStickToBottom]);
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
-    const onImageLoad = () => {
-      if (nearBottomRef.current)
-        requestAnimationFrame(() => scrollToBottom("auto"));
-    };
+    const onImageLoad = () => scheduleStickToBottom();
     el.addEventListener("load", onImageLoad, true);
     return () => el.removeEventListener("load", onImageLoad, true);
-  }, []);
+  }, [scheduleStickToBottom]);
   const addFiles = (files: FileList | File[]) =>
     Array.from(files).forEach((file) => {
       const kind = file.type.startsWith("image/") ? "image" : "file";
@@ -1176,7 +1218,7 @@ function ChatWorkspace({
             onSend("看看这个附件", [item], undefined, undefined, consumeMemoryActivation());
             nearBottomRef.current = true;
             setNearBottom(true);
-            requestAnimationFrame(() => scrollToBottom("smooth"));
+            scheduleStickToBottom();
           }, 0);
       };
       reader.readAsDataURL(file);
@@ -1197,7 +1239,7 @@ function ChatWorkspace({
     setQuotedMessage(null);
     nearBottomRef.current = true;
     setNearBottom(true);
-    requestAnimationFrame(() => scrollToBottom("smooth"));
+    scheduleStickToBottom();
   };
   const quote = (message: Message) => {
     setQuotedMessage({ role: message.role, content: message.content });
@@ -1304,7 +1346,11 @@ function ChatWorkspace({
           <button
             className="scroll-to-bottom"
             type="button"
-            onClick={() => scrollToBottom("smooth")}
+            onClick={() => {
+              nearBottomRef.current = true;
+              setNearBottom(true);
+              scheduleStickToBottom();
+            }}
           >
             <ArrowDown size={15} />
             回到底部
@@ -2126,9 +2172,12 @@ export function App() {
   const [ttsNotice, setTtsNotice] = useState("");
   const ttsNoticeIdRef = useRef(0);
   const [silentMode, setSilentMode] = useState(false);
+  const streamingOutputRef = useRef(true);
+  const segmentPauseRef = useRef({ min: 0.45, max: 1.1 });
   const [segmentPlans, setSegmentPlans] = useState<Record<string, string[]>>({});
   const [segmentShown, setSegmentShown] = useState<Record<string, number>>({});
   const segmentTokenRef = useRef(0);
+  const streamRenderTokenRef = useRef(0);
   const turnGenerationRef = useRef(0);
   const speechStopRef = useRef<Promise<number | null>>(Promise.resolve(null));
   useEffect(() => {
@@ -2155,6 +2204,11 @@ export function App() {
         .settingsPanels()
         .then((state) => {
           setSilentMode(Boolean(state.global.silentMode || state.sound.silentMode));
+          const min = Number(state.global.segmentPauseChatMin);
+          const max = Number(state.global.segmentPauseChatMax);
+          if (Number.isFinite(min) && Number.isFinite(max) && min > 0 && max >= min) {
+            segmentPauseRef.current = { min, max };
+          }
         })
         .catch(() => undefined);
     sync();
@@ -2246,6 +2300,8 @@ export function App() {
   useEffect(() => {
     const timer = window.setInterval(() => {
       void lianxinApi.status().then((status) => {
+        if (typeof status.streamingOutput === "boolean")
+          streamingOutputRef.current = status.streamingOutput;
         const request = Number(status.petOpenRequest || 0);
         if (request > petOpenRequestRef.current) {
           petOpenRequestRef.current = request;
@@ -2282,11 +2338,20 @@ export function App() {
           ...result.items.map((item) => Number(item.id || 0)),
         );
         setMessages((current) => {
-          const byId = new Map(current.map((message) => [message.id, message]));
+          // 流式气泡是本地临时展示；后端消息到达后由持久化消息替代。
+          const byId = new Map(
+            current
+              .filter((message) => !String(message.id).startsWith("stream-"))
+              .map((message) => [message.id, message]),
+          );
           if (changed) byId.clear();
           for (const message of restored) byId.set(message.id, message);
+          const orderOf = (id: string) => {
+            const numeric = Number(id);
+            return Number.isFinite(numeric) ? numeric : Number.MAX_SAFE_INTEGER;
+          };
           return Array.from(byId.values()).sort(
-            (left, right) => Number(left.id) - Number(right.id),
+            (left, right) => orderOf(left.id) - orderOf(right.id),
           );
         });
       } catch {
@@ -2324,14 +2389,19 @@ export function App() {
         const key = `${event.sessionId ?? 0}:${event.turn ?? 0}:${event.round ?? 0}${event.category === "memory_activation" ? ":memory_activation" : event.category === "decision" ? `:decision:${event.seq}` : ""}`;
         let index = indexByKey.get(key);
         if (index === undefined) {
-          const snapshot = messagesRef.current;
+          // 流式临时气泡（stream- 前缀）会随分段逐条增删，若拿它当锚点，
+          // 气泡被持久化消息替换后消息数收缩，卡片锚点就会越界、掉到回复
+          // 下方。因此只用稳定消息计算锚点。
+          const stableMessages = messagesRef.current.filter(
+            (message) => !String(message.id).startsWith("stream-"),
+          );
           // 还没等到本轮回复时挂在队尾；回复已经先到时插到它上面。
-          let anchorIndex = snapshot.length;
+          let anchorIndex = stableMessages.length;
           if (
-            snapshot.length &&
-            snapshot[snapshot.length - 1].role === "assistant"
+            stableMessages.length &&
+            stableMessages[stableMessages.length - 1].role === "assistant"
           )
-            anchorIndex = snapshot.length - 1;
+            anchorIndex = stableMessages.length - 1;
           blocks.push({
             key,
             category: event.category,
@@ -2641,9 +2711,63 @@ export function App() {
       sessionChangingRef.current = false;
     }
   };
+  // 后端落库前会剥离情绪标签、emoji 与连续空行；流式增量是原始输出，
+  // 比对分段键前要做同样清理，否则「流式分段」将无法匹配「持久化正文」。
+  const normalizeSegmentText = (content: string) =>
+    (content || "")
+      .replace(
+        /(?:[【［\[]|\*\*)表情[：:]\s*[^】\]］\]\*]*(?:[】\]］\]]|\*\*)?/g,
+        "",
+      )
+      .replace(
+        /[\u{1F300}-\u{1F9FF}\u{1FA70}-\u{1FAFF}\u{2702}-\u{27B0}\u{1F1E0}-\u{1F1FF}\u{FE00}-\u{FE0F}⭐✨💡🔥🎶🎵💤💢💦💨💫🌟]/gu,
+        "",
+      )
+      .replace(/\n\s*\n/g, "\n")
+      .trim();
+
   // 分段计划的键：折叠空白后比较，避免落库副本与本地乐观消息因空白差异失配。
   const segmentKeyOf = (content: string) =>
-    (content || "").replace(/\s+/g, " ").trim();
+    normalizeSegmentText(content).replace(/\s+/g, " ").trim();
+
+  // 清理规则仍有细微差异（例如人设改写、后端二次收口）时，按已显示的分段
+  // 数量把最终正文重新切分，优先落在最近句尾，保证分段不会塌成一条。
+  const remapDisplayedSegments = (displayed: string[], finalText: string) => {
+    if (displayed.length < 2 || !finalText) return splitConversationText(finalText);
+    const weights = displayed.map((part) => Math.max(1, part.trim().length));
+    const total = weights.reduce((sum, value) => sum + value, 0);
+    const cuts: number[] = [];
+    let walked = 0;
+    for (let index = 0; index < weights.length - 1; index += 1) {
+      walked += Math.round((weights[index] / total) * finalText.length);
+      let cut = Math.min(
+        Math.max(walked, (cuts[cuts.length - 1] ?? 0) + 1),
+        finalText.length - 1,
+      );
+      // 优先向前就近找句尾，避免把一句话切开；没有再向后找。
+      const windowStart = Math.max(0, cut - 12);
+      const backward = Array.from(
+        finalText.slice(windowStart, cut).matchAll(/[。！？!?]/g),
+      );
+      if (backward.length) {
+        cut = windowStart + Number(backward[backward.length - 1].index) + 1;
+      } else {
+        const sentenceEnd = finalText.slice(cut).search(/[。！？!?]/);
+        if (sentenceEnd >= 0 && sentenceEnd < 24) cut += sentenceEnd + 1;
+      }
+      cuts.push(cut);
+    }
+    const parts: string[] = [];
+    let start = 0;
+    for (const cut of cuts) {
+      const part = finalText.slice(start, cut).trim();
+      if (part) parts.push(part);
+      start = cut;
+    }
+    const tail = finalText.slice(start).trim();
+    if (tail) parts.push(tail);
+    return parts.length > 1 ? parts : splitConversationText(finalText);
+  };
 
   const buildSegmentPlan = (value: string, userPrompt: string) => {
     const text = (value || "").trim();
@@ -2665,6 +2789,11 @@ export function App() {
       notify: () => lianxinApi.playSound("lianxinSend.mp3"),
       isCurrent: () => token === segmentTokenRef.current,
       beforePlay: () => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())),
+      wait: (ms) => new Promise<void>((resolve) => window.setTimeout(resolve, ms)),
+      pauseMs: () => {
+        const { min, max } = segmentPauseRef.current;
+        return (min + Math.random() * Math.max(0, max - min)) * 1000;
+      },
     });
   };
 
@@ -2741,6 +2870,165 @@ export function App() {
                           requestSessionId ?? undefined, `chat-${turnGeneration}`);
       return;
     }
+    const useStreaming = streamingOutputRef.current && !attachments.length;
+    const streamPrefix = `stream-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let streamText = "";
+    let renderCursor = 0;
+    let bubbleStart = 0;
+    let currentBubbleId = "";
+    let displayedSegments: string[] = [];
+    let streamDone = false;
+    let renderAborted = false;
+    let displayVersion = 0;
+    let releasePause: (() => void) | null = null;
+    let renderDone: Promise<void> = Promise.resolve();
+    const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+    const completeStream = () => {
+      streamDone = true;
+      // 最后一段已显示时立即结束等待，避免回复完成后还空等一个分段间隔。
+      releasePause?.();
+    };
+    const pauseBetweenSegments = async () => {
+      const { min, max } = segmentPauseRef.current;
+      const ms = (min + Math.random() * Math.max(0, max - min)) * 1000;
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => {
+          releasePause = null;
+          resolve();
+        }, ms);
+        releasePause = () => {
+          if (renderCursor < streamText.length) return;
+          window.clearTimeout(timer);
+          releasePause = null;
+          resolve();
+        };
+      });
+    };
+
+    const writeStreamBubble = (content: string, streaming: boolean) => {
+      const bubbleId = currentBubbleId;
+      if (!bubbleId) return;
+      const version = displayVersion;
+      setMessages((current) => {
+        if (version !== displayVersion) return current;
+        const next: Message = {
+          id: bubbleId, role: "assistant", content, time: "现在", streaming,
+        };
+        return current.some((item) => item.id === bubbleId)
+          ? current.map((item) => (item.id === bubbleId ? next : item))
+          : [...current, next];
+      });
+    };
+    const resetStream = () => {
+      if (!useStreaming) return;
+      displayVersion += 1;
+      streamText = "";
+      renderCursor = 0;
+      bubbleStart = 0;
+      currentBubbleId = "";
+      displayedSegments = [];
+      setMessages((current) => current.filter((item) => !String(item.id).startsWith(streamPrefix)));
+    };
+    const abortStream = () => {
+      renderAborted = true;
+      completeStream();
+      streamRenderTokenRef.current += 1;
+      resetStream();
+    };
+    // 找到当前位置之后的下一个完整句尾；代码块内只在闭合围栏处分段，避免
+    // 把结构化回复的行内标点误判为气泡边界。
+    const nextSentenceEnd = (value: string, from: number) => {
+      const tail = value.slice(from);
+      if (((value.slice(0, from).match(/```/g) || []).length % 2) === 1) {
+        const close = tail.indexOf("```");
+        return close >= 0 ? from + close + 3 : -1;
+      }
+      const punctuation = tail.match(/[。！？!?]+/);
+      if (punctuation && typeof punctuation.index === "number") {
+        let end = from + punctuation.index + punctuation[0].length;
+        while (end < value.length && /[。！？!?]/.test(value[end])) end += 1;
+        if (end > from) return end;
+      }
+      const paragraph = tail.match(/\n\s*\n/);
+      if (paragraph && typeof paragraph.index === "number") {
+        const end = from + paragraph.index + paragraph[0].length;
+        if (end > from) return end;
+      }
+      return -1;
+    };
+    // 渲染器与接收增量解耦：一句一段，段内逐字输出；完整段落落定后按设置的
+    // 分段停顿等待，再开始下一段。等待期间收到的增量继续缓存在 streamText 中。
+    const runStreamRenderer = () => {
+      const token = ++streamRenderTokenRef.current;
+      return new Promise<void>((resolve) => {
+        const loop = async () => {
+          let lastVersion = displayVersion;
+          try {
+            while (!renderAborted && token === streamRenderTokenRef.current) {
+              if (lastVersion !== displayVersion) {
+                lastVersion = displayVersion;
+                continue;
+              }
+              if (renderCursor >= streamText.length) {
+                if (streamDone) break;
+                await sleep(25);
+                continue;
+              }
+              const canSegment = shouldSendAsConversation(streamText, text);
+              const boundary = canSegment
+                ? nextSentenceEnd(streamText, renderCursor)
+                : -1;
+              const target = boundary > renderCursor ? boundary : streamText.length;
+              if (!currentBubbleId) {
+                currentBubbleId = `${streamPrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+                bubbleStart = renderCursor;
+              }
+              const next = Math.min(renderCursor + 2, target);
+              writeStreamBubble(streamText.slice(bubbleStart, next), true);
+              renderCursor = next;
+              if (boundary > 0 && renderCursor === target) {
+                const segment = streamText.slice(bubbleStart, renderCursor);
+                writeStreamBubble(segment, false);
+                if (segment.trim()) displayedSegments.push(segment);
+                currentBubbleId = "";
+                // 只在后面还有内容时等待停顿，最后一段落定后不空等。
+                if (!streamDone || renderCursor < streamText.length)
+                  await pauseBetweenSegments();
+              } else {
+                await sleep(20);
+              }
+            }
+            if (!renderAborted && token === streamRenderTokenRef.current &&
+                currentBubbleId && renderCursor > bubbleStart) {
+              const segment = streamText.slice(bubbleStart, renderCursor);
+              writeStreamBubble(segment, false);
+              if (segment.trim()) displayedSegments.push(segment);
+              currentBubbleId = "";
+            }
+          } finally {
+            resolve();
+          }
+        };
+        void loop();
+      });
+    };
+    const finalizeStream = (finalText: string) => {
+      if (!useStreaming) return;
+      const key = segmentKeyOf(finalText);
+      const shown = displayedSegments
+        .map((item) => normalizeSegmentText(item))
+        .filter((item) => item.trim());
+      // 流式气泡含情绪标签/emoji，而落库正文被清理过，必须先对齐清理规则；
+      // 若仍有差异则按已显示分段数重建正文切片，避免持久化同步后合并成一条。
+      const parts = shown.length > 1 && segmentKeyOf(shown.join("")) === key
+        ? shown
+        : remapDisplayedSegments(shown, finalText);
+      if (parts.length > 1) {
+        setSegmentPlans((current) => ({ ...current, [key]: parts }));
+        setSegmentShown((current) => ({ ...current, [key]: parts.length }));
+      }
+    };
+    if (useStreaming) renderDone = runStreamRenderer();
     try {
       let reply = "";
       for await (const event of lianxinApi.streamChat(
@@ -2750,8 +3038,17 @@ export function App() {
         quote,
         requestMetadata,
       )) {
-        if (sendEpochRef.current !== requestEpoch || sessionIdRef.current !== requestSessionId) return;
-        if (event.type === "delta") reply += event.content ?? "";
+        if (sendEpochRef.current !== requestEpoch || sessionIdRef.current !== requestSessionId) {
+          abortStream();
+          return;
+        }
+        if (event.type === "delta") {
+          reply += event.content ?? "";
+          if (useStreaming) streamText += event.content ?? "";
+        }
+        if (useStreaming && (
+          event.type === "stream_round_start" || event.type === "tool_call" || event.type === "tool_result"
+        )) resetStream();
         if (
           event.type === "image_analysis_result" &&
           typeof event.index === "number"
@@ -2769,22 +3066,35 @@ export function App() {
             ),
           );
         }
-        if (event.type === "completed") reply = event.message?.content ?? reply;
+        if (event.type === "completed") {
+          reply = event.message?.content ?? reply;
+          completeStream();
+        }
         if (event.type === "error")
           throw new Error(event.error || "聊天请求失败");
       }
-      if (!reply.trim() || sessionIdRef.current !== requestSessionId || sendEpochRef.current !== requestEpoch) return;
-      setMessages((current) => [
-        ...current,
-        {
-          id: `assistant-${Date.now()}`,
-          role: "assistant",
-          content: reply,
-          time: "现在",
-        },
-      ]);
+      if (!reply.trim() || sessionIdRef.current !== requestSessionId || sendEpochRef.current !== requestEpoch) {
+        abortStream();
+        return;
+      }
+      if (useStreaming) {
+        completeStream();
+        await renderDone;
+        finalizeStream(reply);
+      }
+      if (!useStreaming) {
+        setMessages((current) => [
+          ...current,
+          {
+            id: `assistant-${Date.now()}`,
+            role: "assistant",
+            content: reply,
+            time: "现在",
+          },
+        ]);
+      }
       if (reply.trim() && turnGeneration === turnGenerationRef.current) {
-        const plan = !attachments.length ? buildSegmentPlan(reply, text) : null;
+        const plan = !useStreaming && !attachments.length ? buildSegmentPlan(reply, text) : null;
         if (plan) {
           setSegmentPlans((current) => ({ ...current, [plan.key]: plan.parts }));
           setSegmentShown((current) => ({ ...current, [plan.key]: 0 }));
@@ -2792,13 +3102,11 @@ export function App() {
         const generation = await speechStopRef.current;
         if (turnGeneration !== turnGenerationRef.current) return;
         if (plan && generation !== null) void revealSegments(plan, generation);
+        else if (generation === null && plan) void revealSegments(plan, 0);
         else if (generation !== null) void lianxinApi.speak(reply, generation).catch(() => undefined);
-        else if (plan) {
-          setSegmentShown((current) => ({ ...current, [plan.key]: plan.parts.length }));
-          void lianxinApi.playSound("lianxinSend.mp3").catch(() => undefined);
-        }
       }
     } catch (error) {
+      abortStream();
       console.warn("[CHAT_REQUEST] failed", error);
       showExecutionNotice("本次请求未能完成，请检查服务连接；如涉及发送或修改操作，请先核对结果。",
                           "chat_request_failed", requestSessionId ?? undefined, `chat-${turnGeneration}`);

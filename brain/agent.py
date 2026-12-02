@@ -21,6 +21,7 @@ litellm.suppress_debug_info = True  # 关闭 "Give Feedback" stderr 输出
 from config import (
     get_api_config, get_base_prompt, get_local_base_prompt,
     normalize_local_base_url, normalize_local_model_for_litellm,
+    supports_thinking_mode, is_thinking_param_error,
     get_core_system_policy, get_user_name, get_qq_bridge_config,
     get_qq_timing_config, get_memory_config, get_graph_config,
 )
@@ -663,6 +664,11 @@ class AgentCore:
                 base = normalize_anthropic_base_url(base)
         self._provider, self._api_format, self._use_local = provider, api_format, provider == "local"
         self._model, self._api_base, self._api_key, self._max_tokens = model, base, key, tokens
+        # 聊天思考模式由 API Key 配置统一控制；模型不支持时会在调用时自动回退。
+        self._enable_thinking = bool(cfg.get("enable_thinking", False))
+        self._stream_output = bool(cfg.get("streaming_output", True))
+        if not hasattr(self, "_thinking_support"):
+            self._thinking_support: dict[str, bool] = {}
         if previous_local is not None and previous_local != self._use_local and hasattr(self, "_system_prompt"):
             self._system_prompt = self._build_system_prompt_once()
             if self._user_desc:
@@ -670,6 +676,56 @@ class AgentCore:
             if not self._use_local:
                 self._system_prompt += f"\n\n{_RESPONSE_FORMAT_POLICY}"
             self._last_persona_key = None
+
+    @staticmethod
+    def _is_thinking_param_error(exc: Exception) -> bool:
+        """识别供应商拒绝 enable_thinking 参数的错误。"""
+        return is_thinking_param_error(exc)
+
+    def _thinking_body(self) -> dict | None:
+        """根据 API Key 配置和模型能力生成思考模式请求参数。"""
+        key = f"{self._provider}|{self._model}"
+        supported = self._thinking_support.get(key)
+        if supported is None:
+            supported = supports_thinking_mode(
+                self._model, provider=self._provider, api_format=self._api_format,
+            )
+            if not supported:
+                self._thinking_support[key] = False
+                return None
+        if supported is False:
+            return None
+        return {"enable_thinking": bool(self._enable_thinking)}
+
+    def _complete_chat(self, kwargs: dict):
+        """统一聊天请求入口：附加思考模式参数，并在不被支持时回退默认调用。"""
+        call_kwargs = dict(kwargs)
+        extra = dict(call_kwargs.get("extra_body") or {})
+        auto_body = self._thinking_body()
+        if auto_body:
+            extra.setdefault("enable_thinking", auto_body["enable_thinking"])
+        if extra:
+            call_kwargs["extra_body"] = extra
+        else:
+            call_kwargs.pop("extra_body", None)
+        try:
+            return litellm.completion(**call_kwargs)
+        except Exception as exc:
+            if "enable_thinking" not in extra or not self._is_thinking_param_error(exc):
+                raise
+            key = f"{self._provider}|{self._model}"
+            self._thinking_support[key] = False
+            print(
+                f"[思考模式] 模型 {self._model} 不接受 enable_thinking，已回退默认调用",
+                flush=True,
+            )
+            fallback = dict(call_kwargs)
+            fallback["extra_body"] = {
+                field: value for field, value in extra.items() if field != "enable_thinking"
+            }
+            if not fallback["extra_body"]:
+                fallback.pop("extra_body")
+            return litellm.completion(**fallback)
 
     @property
     def last_emotion(self) -> str | None:
@@ -795,6 +851,7 @@ class AgentCore:
             on_progress=None,
             on_activity=None,
             on_reasoning=None,
+            on_chunk=None,
             response_guard=None,
             on_tool_enable_request=None,
             on_browser_confirmation=None,
@@ -807,6 +864,7 @@ class AgentCore:
             interrupt_queue:   queue.Queue | None，用户中途插话的消息队列。
             on_interrupt:      callable(msg) -> str，处理插话的 LLM 回调。
             on_progress:       callable(text)，报告进度回复的回调。
+            on_chunk:          callable(text_so_far)，报告模型当前累计正文（用于流式输出）。
             response_guard:    callable() -> bool，False 时丢弃已过期回复且不写入历史。
         """
         self.reload_api_config()
@@ -1001,6 +1059,7 @@ class AgentCore:
                                                           persona_transition=persona_transition,
                                                           on_activity=on_activity,
                                                           on_reasoning=on_reasoning,
+                                                          on_chunk=on_chunk,
                                                           on_tool_enable_request=on_tool_enable_request,
                                                           on_browser_confirmation=on_browser_confirmation,
                                                           request_metadata=request_metadata)
@@ -2583,6 +2642,54 @@ class AgentCore:
         final_finish = "stop"
         retry_count = 0
 
+        # 某些模型/中转站把思考内容塞进 delta.content 的 <think>...</think> 块，
+        # 而不是标准的 reasoning_content 字段。若不剥离，思考会被当成正文流式
+        # 显示给用户，随后又被干净的正式回复覆盖。这里在数据源头跨 chunk 剥离。
+        think_state = {"in_think": False, "pending": ""}
+        _open_tag, _close_tag = "<think>", "</think>"
+
+        def _tag_prefix_len(tail: str, token: str) -> int:
+            """tail 末尾有多少字符是 token 的真前缀（不构成完整 token）。"""
+            for n in range(min(len(tail), len(token) - 1), 0, -1):
+                if tail.endswith(token[:n]):
+                    return n
+            return 0
+
+        def _visible_chunk(chunk: str) -> str:
+            buf = think_state["pending"] + (chunk or "")
+            think_state["pending"] = ""
+            out: list[str] = []
+            i, size = 0, len(buf)
+            while i < size:
+                if think_state["in_think"]:
+                    pos = buf.find(_close_tag, i)
+                    if pos >= 0:
+                        think_state["in_think"] = False
+                        i = pos + len(_close_tag)
+                        continue
+                    tail = buf[i:]
+                    keep = _tag_prefix_len(tail, _close_tag)
+                    if keep:
+                        think_state["pending"] = tail[-keep:]
+                    break
+                pos = buf.find(_open_tag, i)
+                if pos >= 0:
+                    if pos > i:
+                        out.append(buf[i:pos])
+                    think_state["in_think"] = True
+                    i = pos + len(_open_tag)
+                    continue
+                tail = buf[i:]
+                keep = _tag_prefix_len(tail, _open_tag)
+                if keep:
+                    if len(tail) > keep:
+                        out.append(tail[:-keep])
+                    think_state["pending"] = tail[-keep:]
+                else:
+                    out.append(tail)
+                break
+            return "".join(out)
+
         while retry_count <= max_retries:
             try:
                 for chunk in response:
@@ -2601,11 +2708,13 @@ class AgentCore:
                         if on_reasoning:
                             on_reasoning(full_reasoning)
 
-                    # 2) 文本增量
+                    # 2) 文本增量（剥离混入正文的 <think> 思考块）
                     if delta.content is not None:
-                        full_content += delta.content
-                        if on_chunk:
-                            on_chunk(full_content)
+                        visible = _visible_chunk(delta.content)
+                        if visible:
+                            full_content += visible
+                            if on_chunk:
+                                on_chunk(full_content)
 
                     # 3) 工具调用增量
                     tc_list = getattr(delta, "tool_calls", None)
@@ -2633,6 +2742,13 @@ class AgentCore:
                     if fr is not None:
                         final_finish = fr
 
+                # 流结束后冲刷残留前缀：若末尾字符只是被误判为 <think 开头，
+                # 应作为正文补发；若仍在思考块内则丢弃（不展示推理过程）。
+                if think_state["pending"] and not think_state["in_think"]:
+                    full_content += think_state["pending"]
+                    if on_chunk:
+                        on_chunk(full_content)
+                think_state["pending"] = ""
                 break  # 正常完成，跳出重试循环
 
             except Exception as e:
@@ -2840,7 +2956,7 @@ class AgentCore:
 
     def _stream_summary_text(self, messages: list[dict], max_tokens: int = 500) -> str | None:
         """使用与主聊天相同的流式协议获取摘要正文，但不覆盖聊天 token 统计。"""
-        response = litellm.completion(
+        response = self._complete_chat(dict(
             model=self._model,
             max_tokens=max_tokens,
             messages=_system_first_messages(messages),
@@ -2848,7 +2964,7 @@ class AgentCore:
             api_base=self._api_base,
             stream=True,
             timeout=30,
-        )
+        ))
         parts: list[str] = []
         for chunk in response:
             choices = (
@@ -2951,6 +3067,7 @@ class AgentCore:
                                persona_transition: str = "",
                                on_activity=None,
                                on_reasoning=None,
+                               on_chunk=None,
                                on_tool_enable_request=None,
                                on_browser_confirmation=None,
                                request_metadata: dict | None = None) -> str:
@@ -3997,7 +4114,7 @@ class AgentCore:
                             )
                     except Exception:
                         _plain_model_step = 0
-                    stream = litellm.completion(
+                    stream = self._complete_chat(dict(
                         model=self._model,
                         max_tokens=self._max_tokens,
                         messages=_system_first_messages(messages),
@@ -4006,9 +4123,9 @@ class AgentCore:
                         stream=True,
                         stream_options={"include_usage": True},
                         timeout=120,
-                    )
+                    ))
                     content, reasoning, _, finish = self._collect_stream(
-                        stream, on_reasoning=on_reasoning
+                        stream, on_chunk=on_chunk, on_reasoning=on_reasoning
                     )
                     _update_prompt_usage_debug(getattr(self, "_last_input_tokens", 0))
                     if _plain_model_step:
@@ -4442,11 +4559,11 @@ class AgentCore:
                 }
                 if all_tools:
                     completion_kwargs["tool_choice"] = tool_choice
-                stream = litellm.completion(**completion_kwargs)
+                stream = self._complete_chat(completion_kwargs)
                 content, reasoning, stream_tool_calls, finish = self._collect_stream(
-                    # 主回复的流式 token 只用于最终气泡合并，不应复用插话进度信号；
-                    # 否则每个累计片段都会被界面当成一条新的“插话回复”。
-                    stream, on_chunk=None, on_reasoning=on_reasoning
+                    # 主回复的流式 token 只用于界面正文输出，不复用插话进度
+                    # 信号；否则每个累计片段都会被当成一条新的“插话回复”。
+                    stream, on_chunk=on_chunk, on_reasoning=on_reasoning
                 )
                 _update_prompt_usage_debug(getattr(self, "_last_input_tokens", 0))
                 _api_elapsed = time.time() - _api_start
@@ -5236,8 +5353,8 @@ class AgentCore:
         """带重试机制的 API 调用，仅用于非工具调用的纯文本请求（如日记生成）。
 
         日记等轻量后台任务默认使用较短超时与较少重试，避免推理模型（如
-        Qwen3.5-27B）在 4096 max_tokens 下长时间占用后台线程；调用方可通过
-        ``extra_body={"enable_thinking": False}`` 关闭思考链进一步加速。
+        Qwen3.5-27B）长时间占用后台线程。思考模式统一由 API Key 配置里的
+        聊天开关控制；不支持 enable_thinking 的模型会自动走默认调用。
         """
         import time
         last_exception = None
@@ -5254,7 +5371,7 @@ class AgentCore:
                 )
                 if extra_body:
                     kwargs["extra_body"] = extra_body
-                response = litellm.completion(**kwargs)
+                response = self._complete_chat(kwargs)
                 return response
             except Exception as e:
                 last_exception = e

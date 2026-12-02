@@ -13,6 +13,11 @@ _DEEPSEEK_DEFAULTS = {
     "base_url":   "https://api.deepseek.com",
     "model":      "deepseek-v4-flash",
     "max_tokens": 8192,
+    # 聊天思考模式：默认关闭，避免 Qwen3.5 等推理模型默认思考拖慢回复。
+    # 仅对支持 enable_thinking 的模型生效；不支持时自动走默认调用。
+    "enable_thinking": False,
+    # 主界面流式输出：默认开启，回复边生成边显示为气泡；关闭时等完整回复再显示。
+    "streaming_output": True,
     "api_format": "openai",  # "openai" | "anthropic" — LiteLLM 统一网关的 API 格式
     "provider":   "deepseek",  # "deepseek" | "agnes" | "local" — 当前使用的 AI 提供商
     # 本地模型 (Ollama) 配置
@@ -153,6 +158,34 @@ def normalize_model_for_litellm(model: str, api_base: str = "") -> str:
     if not model.startswith("openai/"):
         return f"openai/{model}"
     return model
+
+
+def supports_thinking_mode(model: str, *, provider: str = "deepseek", api_format: str = "openai") -> bool:
+    """判断聊天模型是否可能接受 enable_thinking 参数。
+
+    这是一层保守的本地启发式判断，用于避免对明确不支持思考开关的模型
+    （DeepSeek 非 R1、Ollama、Anthropic 原生等）无谓地发送额外参数。
+    判断为支持时如果供应商实际拒绝该参数，AgentCore 会自动回退到默认调用
+    并在当前进程内缓存该模型不支持的结论。
+    """
+    name = str(model or "").lower()
+    if provider == "local" or api_format == "anthropic":
+        return False
+    # R1 / 推理模型本身就是思考模式，enable_thinking 一般不是合法参数。
+    if "deepseek-r1" in name or name.endswith("-r1"):
+        return False
+    return any(hint in name for hint in ("qwen3", "think", "reasoner", "reasoning"))
+
+
+def is_thinking_param_error(exc: Exception) -> bool:
+    """判断异常是否由供应商拒绝 enable_thinking 参数引起。"""
+    text = str(exc).lower()
+    if "thinking" not in text:
+        return False
+    return any(marker in text for marker in (
+        "unsupported", "not support", "unknown", "invalid", "unexpected",
+        "parameter", "extra body", "400", "badrequest",
+    ))
 
 
 def normalize_anthropic_base_url(api_base: str) -> str:

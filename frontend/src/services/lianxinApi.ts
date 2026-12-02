@@ -78,7 +78,7 @@ export type ApiMessage = {
   executionGoalProgress?: ExecutionGoalProgress | null;
 };
 export type ChatStreamEvent = {
-  type: "started" | "image_analysis_started" | "image_analysis_result" | "file_attachment_saved" | "tool_round_start" | "tool_call" | "tool_result" | "delta" | "completed" | "error";
+  type: "started" | "image_analysis_started" | "image_analysis_result" | "file_attachment_saved" | "stream_round_start" | "tool_round_start" | "tool_call" | "tool_result" | "delta" | "completed" | "error";
   round?: number;
   name?: string;
   args?: Record<string, unknown>;
@@ -91,6 +91,7 @@ export type ChatStreamEvent = {
   fileName?: string;
   description?: string;
   message?: { role: "assistant"; content: string };
+  streamed?: boolean;
 };
 export type DecisionSettings = {
   enabled: boolean;
@@ -617,7 +618,7 @@ export type DataTideState = {
 };
 export type ApiConfigSection = "deepseek" | "agnes" | "qq_bridge" | "siliconflow" | "image_gen" | "video_gen" | "qweather";
 export type ApiConfigValues = Record<string, string | number | boolean>;
-export type ApiChatProfile = { name: string; base_url: string; model: string; api_format: string; max_tokens: number; api_key: string; api_key_set: boolean };
+export type ApiChatProfile = { name: string; base_url: string; model: string; api_format: string; max_tokens: number; enable_thinking: boolean; api_key: string; api_key_set: boolean };
 export type ApiConfigState = {
   sections: Record<ApiConfigSection, ApiConfigValues>;
   profiles: ApiChatProfile[];
@@ -671,7 +672,7 @@ export const lianxinApi = {
   petEvents: (after = 0) => request<{ items: PetEvent[]; latest: number }>(`/pet/events?after=${after}`),
   petChat: (message: string) => request<PetChatResult>("/chat/message", { method: "POST", body: JSON.stringify({ message }) }),
   executionNotices: (after: number, sessionId?: number) => request<{ items: ExecutionNotice[]; latest: number }>(`/execution-status/events?after=${after}${sessionId ? `&sessionId=${sessionId}` : ""}`),
-  status: () => request<{ online: boolean; sessionId: number; busy: boolean; petOpenRequest?: number }>("/app/status"),
+  status: () => request<{ online: boolean; sessionId: number; busy: boolean; streamingOutput?: boolean; petOpenRequest?: number }>("/app/status"),
   dataTideState: () => request<DataTideState>("/data-tide/state"),
   cancelChat: () => request<{ cancelled: boolean }>("/chat/cancel", { method: "POST", body: "{}" }),
   sessions: (keyword = "") => request<{ items: Array<{ id: number; title?: string; updated_at?: string; summary?: string; is_pinned?: number }> }>(`/conversations${keyword ? `?q=${encodeURIComponent(keyword)}` : ""}`),

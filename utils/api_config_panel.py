@@ -25,7 +25,7 @@ class ApiConfigError(ValueError):
 
 
 FIELDS = {
-    "deepseek": ("provider", "api_key", "base_url", "model", "api_format", "max_tokens", "local_base_url", "local_model_name", "router_model"),
+    "deepseek": ("provider", "api_key", "base_url", "model", "api_format", "max_tokens", "enable_thinking", "streaming_output", "local_base_url", "local_model_name", "router_model"),
     "agnes": ("api_key", "model"),
     "qq_bridge": ("enabled", "ws_url", "qq_account", "owner_qq", "owner_name"),
     "siliconflow": ("api_key", "base_url", "vision_model", "provider", "ollama_base_url",
@@ -45,7 +45,7 @@ DEFAULTS = {
     "qweather": config._QWEATHER_DEFAULTS,
 }
 SECRETS = {"api_key", "agnes_api_key"}
-PROFILE_FIELDS = ("api_key", "base_url", "model", "api_format", "max_tokens")
+PROFILE_FIELDS = ("api_key", "base_url", "model", "api_format", "max_tokens", "enable_thinking")
 _lock = threading.RLock()
 _generation_lock = threading.Lock()
 
