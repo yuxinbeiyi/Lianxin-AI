@@ -1055,6 +1055,7 @@ class AgentCore:
                         user_message,
                         _affect.to_dict() if hasattr(_affect, "to_dict") else None,
                         _mood,
+                        source_channel=self._source_channel,
                     )
                 except Exception as exc:
                     logger.debug("桌宠 cue 的 v3 快照记录失败: %s", exc)

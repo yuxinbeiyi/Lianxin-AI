@@ -146,7 +146,7 @@ export function PetLive2DWindow() {
   const autoRotateRef = useRef(true);
   const bubblesRef = useRef(true);
   const chatFeedbackRef = useRef(true);
-  const pendingCueRef = useRef<{ cue: Live2DCue; queuedAt: number } | null>(null);
+  const pendingCuesRef = useRef<Array<{ cue: Live2DCue; queuedAt: number }>>([]);
   const cueTimerRef = useRef<number | null>(null);
   const cueHandledRef = useRef("");
   const previewUntilRef = useRef(0);
@@ -208,36 +208,37 @@ export function PetLive2DWindow() {
   }, [sendToPlayer]);
 
   // 收到 cue 后的调度：说话期间的大幅动作挂起到 TTS 结束，其余立即执行。
+  const drainPendingCues = useCallback(() => {
+    if (cueTimerRef.current !== null) { clearTimeout(cueTimerRef.current); cueTimerRef.current = null; }
+    const pending = pendingCuesRef.current;
+    pendingCuesRef.current = [];
+    for (const item of pending) flushCue(item.cue);
+  }, [flushCue]);
+
   const applyCue = useCallback((cue: Live2DCue | undefined) => {
     if (!cue || !chatFeedbackRef.current) return;
-    if (cueHandledRef.current === cue.id || pendingCueRef.current?.cue.id === cue.id) return;
+    if (cueHandledRef.current === cue.id || pendingCuesRef.current.some((item) => item.cue.id === cue.id)) return;
     const deferred = (cue.reactions || []).some((name) => CUE_DEFERRED_REACTIONS.has(name));
     if (talkingRef.current && deferred) {
-      pendingCueRef.current = { cue, queuedAt: Date.now() };
+      // 用队列而非单槽：同一回复被两路事件重复送达时，后来的 cue 不能吞掉先挂起的那个。
+      pendingCuesRef.current.push({ cue, queuedAt: Date.now() });
       if (cueTimerRef.current !== null) clearTimeout(cueTimerRef.current);
       cueTimerRef.current = window.setTimeout(() => {
         cueTimerRef.current = null;
-        const pending = pendingCueRef.current;
-        pendingCueRef.current = null;
-        if (pending) flushCue(pending.cue);
+        drainPendingCues();
       }, CUE_DEFER_TIMEOUT_MS);
       return;
     }
     flushCue(cue);
-  }, [flushCue]);
+  }, [flushCue, drainPendingCues]);
 
   const updateTalking = useCallback(() => {
     const talking = speakingRef.current || streamingRef.current || Date.now() < previewUntilRef.current;
     if (talking === talkingRef.current) return;
     talkingRef.current = talking;
     sendToPlayer({ type: "state", state: talking ? "talking" : "idle", visible: visibleRef.current });
-    if (!talking && pendingCueRef.current) {
-      if (cueTimerRef.current !== null) { clearTimeout(cueTimerRef.current); cueTimerRef.current = null; }
-      const pending = pendingCueRef.current;
-      pendingCueRef.current = null;
-      flushCue(pending.cue);
-    }
-  }, [sendToPlayer, flushCue]);
+    if (!talking && pendingCuesRef.current.length) drainPendingCues();
+  }, [sendToPlayer, drainPendingCues]);
 
   const startPreview = useCallback((milliseconds: number) => {
     previewUntilRef.current = Date.now() + milliseconds;
@@ -307,6 +308,10 @@ export function PetLive2DWindow() {
       // 气泡与对话反馈开关以设置为唯一来源：右键菜单切换后保存设置，再由这里同步回来。
       bubblesRef.current = state.values.live2dBubbles !== false;
       chatFeedbackRef.current = state.values.live2dChatFeedback !== false;
+      if (!chatFeedbackRef.current) {
+        pendingCuesRef.current = [];
+        if (cueTimerRef.current !== null) { clearTimeout(cueTimerRef.current); cueTimerRef.current = null; }
+      }
       sendToPlayer({ type: "bubbles", active: bubblesRef.current });
     } catch (cause) {
       setError(`设置读取失败：${String(cause)}`);
@@ -598,7 +603,9 @@ export function PetLive2DWindow() {
           const action = payload.emotion && EMOTION_ACTIONS[payload.emotion];
           if (action) sendToPlayer({ type: "react", name: action, priority: 1 });
         }
-        if (name) sendToPlayer({ type: "react", name, priority: 1 });
+        // 被 cue 接管时跳过普通情绪表情，只保留说话脸（talking 时 name 即 talkName），
+        // 否则 cue 的 shysmile 会被紧随其后的 smile/happytalk 覆盖，表现为表情闪一下就变。
+        if (name && (!suppressed || talking)) sendToPlayer({ type: "react", name, priority: 1 });
         // 情绪气泡单独发：说话期间也要保持；被 cue 接管时让位给 cue 指定的气泡。
         if (!suppressed) {
           const bubble = (payload.emotion && EMOTION_BUBBLES[payload.emotion])
@@ -631,7 +638,7 @@ export function PetLive2DWindow() {
     return () => {
       clearTimeout(previewTimerRef.current ?? undefined);
       if (cueTimerRef.current !== null) clearTimeout(cueTimerRef.current);
-      pendingCueRef.current = null;
+      pendingCuesRef.current = [];
       sendToPlayer({ type: "dispose" });
     };
   }, [sendToPlayer]);
@@ -670,7 +677,7 @@ export function PetLive2DWindow() {
     const next = !chatFeedbackRef.current;
     chatFeedbackRef.current = next;
     if (!next) {
-      pendingCueRef.current = null;
+      pendingCuesRef.current = [];
       if (cueTimerRef.current !== null) { clearTimeout(cueTimerRef.current); cueTimerRef.current = null; }
     }
     void lianxinApi.savePetSettings({ values: { live2dChatFeedback: next } })

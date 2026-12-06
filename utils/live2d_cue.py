@@ -88,10 +88,17 @@ _MEDIUM_PATTERNS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
 )
 
 # ── 否决信号 ──────────────────────────────────────────────
-_VETO_PATTERN = re.compile(
-    r"(?:废物|垃圾|蠢货|没用的东西|恶心|去死|别自作多情|你不过是个|只是个AI|又没当真"
-    r"|难过|焦虑|崩溃|想哭|怎么办)",
+# 敌意与人格否定：出现在用户原话或莲心回复里都否决。
+_HOSTILE_PATTERN = re.compile(
+    r"(?:废物|垃圾|蠢货|没用的东西|恶心|去死|别自作多情|你不过是个|只是个AI|又没当真)",
     re.IGNORECASE,
+)
+# 用户困扰只看原话：莲心回复里的「别难过」「那件事怎么办」是她在安慰或询问
+# 用户，不是用户处于困扰，不能因此抵消用户夸奖带来的反馈。
+_USER_DISTRESS_PATTERN = re.compile(r"(?:难过|焦虑|崩溃|想哭|怎么办)")
+# 例外：莲心自己第一人称自述负面状态时不该表现脸红。
+_ASSISTANT_DISTRESS_PATTERN = re.compile(
+    r"我(?:好|很|真|真的|有点|有些|现在|最近|最近有点|最近有些)?(?:难过|焦虑|崩溃|想哭)"
 )
 _TECH_PATTERN = re.compile(
     r"(?:API|代码|报错|配置|部署|数据库|函数|参数|服务器|模型|训练|推理)",
@@ -119,7 +126,8 @@ _V3_VETO_EVENTS = frozenset({
 })
 _V3_WARM_BOOST_EVENTS = frozenset({"warm_connection"})
 _V3_NEGATIVE_MOOD = frozenset({"agitated", "depressed", "sullen"})
-_V3_POSITIVE_MOOD = frozenset({"pleased", "excited", "content"})
+# 快照归属渠道：桌面桌宠是唯一消费方，其它渠道（QQ 等）不能污染快照。
+_DESKTOP_CHANNEL = "desktop"
 # 比强信号词表更宽的「温暖/肯定」提示，用于 v3 提权的语义兜底。
 _V3_COMPLIMENT_HINT = re.compile(
     r"(?:谢谢|感谢|多谢|辛苦|贴心|温柔|可靠|帮了?大忙|你真好|太感谢|真贴心|辛苦啦)",
@@ -146,19 +154,26 @@ def reset_cue_state() -> None:
         _TURN_SNAPSHOT = None
 
 
-def note_turn_affect(user_text: str, affect: Optional[dict], mood_cluster: str = "") -> None:
+def note_turn_affect(
+    user_text: str, affect: Optional[dict], mood_cluster: str = "",
+    source_channel: str = _DESKTOP_CHANNEL,
+) -> None:
     """记录本轮 v3 情绪评估结果，供紧随其后的 cue 请求一次性消费。
 
     只在进程内流转，不落库、不写对话原文；只保留 event_type / confidence /
-    mood_cluster 等判定所需字段。
+    mood_cluster 等判定所需字段。快照是全局单例，只有桌面桌宠消费，因此
+    其它渠道（QQ 等）的评估不写入，避免跨渠道串扰。
     """
     global _TURN_SNAPSHOT
+    if str(source_channel or "") != _DESKTOP_CHANNEL:
+        return
     source = dict(affect or {})
     snapshot = {
         "user_text": str(user_text or "")[:500],
         "event_type": str(source.get("event_type") or ""),
         "confidence": float(source.get("confidence") or 0.0),
         "mood_cluster": str(mood_cluster or ""),
+        "source_channel": _DESKTOP_CHANNEL,
         "created_at": time.monotonic(),
     }
     with _TURN_SNAPSHOT_LOCK:
@@ -194,8 +209,12 @@ def take_turn_affect(user_text: str) -> Optional[dict]:
 
 
 def _vetoed(user_text: str, reply_text: str, affect: Optional[dict] = None) -> bool:
-    combined = f"{user_text}\n{reply_text}"
-    if _VETO_PATTERN.search(combined):
+    # 敌意词扫双方；困扰词只扫用户原话，避免莲心的安慰措辞误伤用户夸奖。
+    if _HOSTILE_PATTERN.search(user_text) or _HOSTILE_PATTERN.search(reply_text):
+        return True
+    if _USER_DISTRESS_PATTERN.search(user_text):
+        return True
+    if _ASSISTANT_DISTRESS_PATTERN.search(reply_text):
         return True
     # 技术讨论没有正向情感信号时不参与脸红/害羞反馈。
     if _TECH_PATTERN.search(user_text) and not _STRONG_HINT.search(user_text):
