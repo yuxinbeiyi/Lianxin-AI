@@ -35,6 +35,29 @@ _STRONG_PATTERNS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
 # 模型情绪标签从回复文本里读取；agent.py 已把标签从正文剥离后重新拼回末尾。
 _TAG_PATTERN = re.compile(r"【表情[:：]\s*夸奖害羞\s*】")
 
+# ── 莲心自己的发言：只认「指向她自己」的情感表达 ──────────────
+# 不能复用用户词表：莲心说「你真棒」是在夸用户，该脸红的不是她；
+# 莲心说「谢谢你夸我」「我也喜欢你」才是她自己的羞喜反应。
+_ASSISTANT_STRONG_PATTERNS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
+    (
+        "delighted", "assistant",
+        r"(?:谢谢你夸|被你这么(?:一说|说|夸)|你这么说我|被夸到|有点不好意思|好开心|很开心)",
+        ("shysmile",), "heart",
+    ),
+    (
+        "affectionate", "assistant",
+        r"(?:我也(?:很)?喜欢你|我也想你|一直想你|一直陪着你|一直在想你)",
+        ("shy", "blush"), "heart",
+    ),
+)
+_ASSISTANT_MEDIUM_PATTERNS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
+    (
+        "embarrassed", "assistant",
+        r"(?:有点害羞|脸红|才没有呢|哼[，,]?不理你|不许笑我)",
+        ("blush", "shyaction"), "sweat",
+    ),
+)
+
 # ── 中信号：调侃 / 被记得 / 感谢 / 个人分享 / 问候 ────────────
 _MEDIUM_PATTERNS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
     (
@@ -205,6 +228,19 @@ def _pick_signal(user_text: str, reply_text: str, affect: Optional[dict] = None)
             return label, source, list(reactions), bubble, "strong"
     if _TAG_PATTERN.search(reply_text):
         return "delighted", "tag", ["shysmile"], "sparkle", "strong"
+
+    # 莲心自己的发言：只认指向她自身的情感表达，避免把「你真棒」误判成她脸红。
+    for label, source, pattern, reactions, bubble in _ASSISTANT_STRONG_PATTERNS:
+        if re.search(pattern, reply_text):
+            return label, source, list(reactions), bubble, "strong"
+    assistant_mediums = [
+        (label, source, reactions, bubble)
+        for label, source, pattern, reactions, bubble in _ASSISTANT_MEDIUM_PATTERNS
+        if re.search(pattern, reply_text)
+    ]
+    if assistant_mediums and random.random() < MEDIUM_HIT_RATE:
+        label, source, reactions, bubble = assistant_mediums[0]
+        return label, source, list(reactions), bubble, "medium"
 
     boosted = _v3_boosted(user_text, affect)
     mediums = [
