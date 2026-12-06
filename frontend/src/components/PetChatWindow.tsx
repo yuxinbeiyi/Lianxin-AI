@@ -3,18 +3,25 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor, getCurrentWindow, LogicalSize, PhysicalPosition } from "@tauri-apps/api/window";
 import { Mic, Send, Settings, Square, Volume2, VolumeX } from "lucide-react";
-import { lianxinApi, type PetSettingsState, type PetSettingsValues } from "../services/lianxinApi";
+import { lianxinApi, type Live2DCue, type PetSettingsState, type PetSettingsValues } from "../services/lianxinApi";
 import { openSettingsWindow } from "../utils/settingsWindow";
 import { PET_LABELS } from "../utils/petWindows";
 import "../styles/pet.css";
 
 type ChatMessage = { id?: number; role?: string; content?: string; timestamp?: string };
-type PetStatePayload = { kind: "thinking" | "speaking" | "streaming" | "emotion" | "base"; state?: string; emotion?: string; active?: boolean };
+type PetStatePayload = {
+  kind: "thinking" | "speaking" | "streaming" | "emotion" | "base" | "live2d-cue";
+  state?: string;
+  emotion?: string;
+  active?: boolean;
+  cue?: Live2DCue;
+  suppressEmotion?: boolean;
+};
 type PetMovedPayload = { label?: string; x: number; y: number; width: number; height: number };
 
 const DEFAULT_VALUES: PetSettingsValues = {
   fontSize: 12, fontBold: false, typingSpeed: 40, panelWidth: 360, panelHeight: 300,
-  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150, live2dBubbles: true,
+  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150, live2dBubbles: true, live2dChatFeedback: true,
 };
 type ResizeDirection = "East" | "North" | "NorthEast" | "NorthWest" | "South" | "SouthEast" | "SouthWest" | "West";
 const RESIZE_DIRECTIONS: Record<string, ResizeDirection> = {
@@ -73,7 +80,13 @@ export function PetChatWindow() {
     void emit("pet-state", payload).catch(() => undefined);
   }, []);
 
-  const behaviorState = async (payload: { event: "thinking" | "speaking" | "emotion" | "expression"; text?: string; emotion?: string }) => {
+  const behaviorState = async (payload: {
+    event: "thinking" | "speaking" | "emotion" | "expression" | "live2d_cue";
+    text?: string;
+    emotion?: string;
+    userText?: string;
+    replyText?: string;
+  }) => {
     try {
       return await lianxinApi.petBehavior(payload);
     } catch {
@@ -103,7 +116,7 @@ export function PetChatWindow() {
     }, Math.max(5, typingSpeedRef.current));
   }, [emitState]);
 
-  const displayReply = useCallback(async (text: string, options: { speak: boolean; self?: boolean }) => {
+  const displayReply = useCallback(async (text: string, options: { speak: boolean; self?: boolean; userText?: string }) => {
     const content = String(text || "").trim();
     if (!content) return;
     const at = Date.now();
@@ -112,8 +125,18 @@ export function PetChatWindow() {
     startTypewriter(content);
     showStatus(options.speak ? "正在回复" : "收到新消息", options.speak);
     setStatusActive(options.speak);
-    const behavior = await behaviorState({ event: "emotion", text: content });
-    if (behavior?.state) emitState({ kind: "emotion", state: behavior.state, emotion: behavior.emotion });
+    const [behavior, cueResult] = await Promise.all([
+      behaviorState({ event: "emotion", text: content }),
+      behaviorState({ event: "live2d_cue", userText: options.userText || "", replyText: content }),
+    ]);
+    const cue = cueResult?.cue || undefined;
+    if (cue) emitState({ kind: "live2d-cue", cue });
+    if (behavior?.state) emitState({
+      kind: "emotion",
+      state: behavior.state,
+      emotion: behavior.emotion,
+      suppressEmotion: cue?.suppressEmotion === true,
+    });
     void emit("pet-preview", { text: content }).catch(() => undefined);
     if (options.speak) void lianxinApi.speak(content).catch(() => undefined);
     if (settingsRef.current.autoShowDialog) void windowRef.current.show().catch(() => undefined);
@@ -187,10 +210,11 @@ export function PetChatWindow() {
       const result = await lianxinApi.petChat(text);
       const content = String(result?.message?.content || "").trim();
       if (!content) throw new Error("莲心没有返回内容");
-      await displayReply(content, { speak: true, self: true });
+      await displayReply(content, { speak: true, self: true, userText: text });
     } catch (cause) {
       const pending = pendingReplyRef.current as { text: string; at: number } | null;
       if (pending?.text) {
+        // 兜底回复没有可用的用户原话，cue 退化为只靠回复里的情绪标签判定。
         await displayReply(pending.text, { speak: false, self: true });
       } else {
         setDraft(text);

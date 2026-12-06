@@ -51,6 +51,7 @@ _PET_SETTINGS_FIELDS = {
     "faceDelegate": "galgame_face_delegate",
     "faceMimicGain": "galgame_face_mimic_gain",
     "live2dBubbles": "galgame_live2d_bubbles",
+    "live2dChatFeedback": "galgame_live2d_chat_feedback",
 }
 _PET_SETTINGS_INT_RANGES = {
     "fontSize": (8, 24), "typingSpeed": (5, 200),
@@ -58,7 +59,7 @@ _PET_SETTINGS_INT_RANGES = {
     "panelOpacity": (30, 100), "spriteScale": (50, 300),
     "faceMimicGain": (50, 300),
 }
-_PET_SETTINGS_BOOLS = ("fontBold", "speakingBounce", "autoShowDialog", "live2dBubbles")
+_PET_SETTINGS_BOOLS = ("fontBold", "speakingBounce", "autoShowDialog", "live2dBubbles", "live2dChatFeedback")
 _PET_SETTINGS_DELEGATES = ("faceDelegate",)
 
 
@@ -4100,6 +4101,12 @@ class LianxinBridge:
             if state not in STATE_INTERVALS:
                 raise ValueError("无效的动作状态")
             return {"emotion": "", "state": state}
+        if event == "live2d_cue":
+            from utils.live2d_cue import build_live2d_cue
+            return {"cue": build_live2d_cue(
+                str(payload.get("userText") or ""),
+                str(payload.get("replyText") or ""),
+            )}
         raise ValueError("无效的桌宠行为事件")
 
     def pet_events(self, after=0) -> dict:

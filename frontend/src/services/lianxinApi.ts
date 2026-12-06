@@ -567,6 +567,7 @@ export type PetSettingsValues = {
   faceDelegate: "cpu" | "gpu";
   faceMimicGain: number;
   live2dBubbles: boolean;
+  live2dChatFeedback: boolean;
 };
 export type PetSettingsState = {
   values: PetSettingsValues;
@@ -575,13 +576,25 @@ export type PetSettingsState = {
   triggerItems: Array<{ key: string; label: string }>;
   selectableStates: Array<{ id: string; label: string }>;
 };
+export type Live2DCue = {
+  id: string;
+  label: "delighted" | "embarrassed" | "affectionate";
+  level: "strong" | "medium";
+  source: "user" | "assistant" | "tag";
+  phase: "on_reply" | "post_tts";
+  reactions: string[];
+  bubble: string;
+  suppressEmotion: boolean;
+};
 export type PetBehaviorEvent = {
-  event: "emotion" | "thinking" | "speaking" | "expression" | "manual";
+  event: "emotion" | "thinking" | "speaking" | "expression" | "manual" | "live2d_cue";
   text?: string;
   emotion?: string;
   state?: string;
+  userText?: string;
+  replyText?: string;
 };
-export type PetBehaviorResult = { emotion: string; state: string };
+export type PetBehaviorResult = { emotion: string; state: string; cue?: Live2DCue | null };
 export type PetEvent = { id: number; type: string; emotion?: string };
 export type PetChatResult = { sessionId: number; message: { role: string; content: string } };
 

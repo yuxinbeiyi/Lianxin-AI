@@ -6,7 +6,7 @@ import "../styles/pet-settings.css";
 
 const DEFAULTS: PetSettingsValues = {
   fontSize: 12, fontBold: false, typingSpeed: 40, panelWidth: 360, panelHeight: 300,
-  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150, live2dBubbles: true,
+  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150, live2dBubbles: true, live2dChatFeedback: true,
 };
 
 function Card({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -99,6 +99,9 @@ export function PetSettingsPanel({ onClose }: { onClose: () => void }) {
           </Card>
           <Card title="Live2D 头顶气泡" hint="控制莲心头顶的符号气泡：随动作/聊天情绪自动浮现，也可在右键菜单里手动点选。关闭后气泡立即隐藏。">
             <Toggle label="启用 Live2D 气泡表情" checked={values.live2dBubbles} onChange={(value) => patch("live2dBubbles", value)} />
+          </Card>
+          <Card title="对话时表情反馈" hint="根据聊天话题自动触发脸红、害羞等表情；可在右键菜单快速切换。">
+            <Toggle label="启用对话表情反馈" checked={values.live2dChatFeedback} onChange={(value) => patch("live2dChatFeedback", value)} />
           </Card>
           <Card title="行为动作触发" hint="不同事件发生时角色播放的动画；Live2D 使用自己的表情与点头/摇头交互，精灵使用以下动作。">
             {(state?.triggerItems ?? []).map((item) => (

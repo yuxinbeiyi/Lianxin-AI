@@ -29,6 +29,7 @@ _DEFAULT_SETTINGS = {
     "galgame_face_delegate": "cpu",      # Live2D 摄像头面部推理后端："cpu" / "gpu"
     "galgame_face_mimic_gain": 150,      # Live2D 摄像头模仿幅度（%，50~300）
     "galgame_live2d_bubbles": True,      # Live2D 头顶符号气泡：随动作/情绪自动显示
+    "galgame_live2d_chat_feedback": True,  # Live2D 对话时表情反馈：按话题触发脸红/害羞
     "galgame_action_triggers": {         # Galgame 行为动作触发：事件 → 动画状态
         "thinking": "think",
         "speaking": "happy",
@@ -264,6 +265,15 @@ class SettingsManager:
     @galgame_live2d_bubbles.setter
     def galgame_live2d_bubbles(self, val: bool):
         self._settings["galgame_live2d_bubbles"] = bool(val)
+        self.save()
+
+    @property
+    def galgame_live2d_chat_feedback(self) -> bool:
+        return bool(self._settings.get("galgame_live2d_chat_feedback", True))
+
+    @galgame_live2d_chat_feedback.setter
+    def galgame_live2d_chat_feedback(self, val: bool):
+        self._settings["galgame_live2d_chat_feedback"] = bool(val)
         self.save()
 
     @property
