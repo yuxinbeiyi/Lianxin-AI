@@ -28,6 +28,10 @@ _SUBAGENT_ALLOWED_TOOLS = {
     "grep_file", "search_code", "glob_files",
     "search_files_everything", "list_directory", "edit_file", "code_structure",
     "run_shell", "run_python_code", "diff_files", "git_status",
+    # 查询类专用工具优先于让子代理自己写受限的 shell/python 脚本。
+    # 系统信息（CPU/内存/磁盘/GPU）应直接用 get_system_info，避免子代理在
+    # run_python_code 沙箱里反复 import 失败、撞 120s 超时（2026-12-02 故障）。
+    "get_system_info", "get_current_time", "get_weather",
 }
 
 logger = logging.getLogger("brain.tools")
@@ -1986,11 +1990,14 @@ TOOL_DEFINITIONS = [
                 "多个 delegate_task 调用会自动并行执行。\n\n"
                 "【子代理可用工具】read_file, read_file_lines, grep_file, search_code,\n"
                 "glob_files, list_directory, edit_file, code_structure, run_shell,\n"
-                "run_python_code, diff_files, git_status\n\n"
+                "run_python_code, diff_files, git_status, get_system_info,\n"
+                "get_current_time, get_weather\n\n"
                 "【使用场景】\n"
                 "- 同时修改多个文件时，每个文件委派一个子代理\n"
                 "- 搜索分析类任务与修改类任务并行执行\n"
-                "- 需要独立上下文执行的分析任务"
+                "- 需要独立上下文执行的分析任务\n\n"
+                "【注意】查询系统状态/时间/天气这类信息，优先直接用你自己的\n"
+                "get_system_info / get_current_time / get_weather 工具，不要委派子代理。"
             ),
             "parameters": {
                 "type": "object",
@@ -2005,7 +2012,7 @@ TOOL_DEFINITIONS = [
                     },
                     "timeout_seconds": {
                         "type": "integer",
-                        "description": "超时秒数，默认 120"
+                        "description": "总超时秒数，默认 45；子代理会在此预算内收敛"
                     },
                     "max_iterations": {
                         "type": "integer",
@@ -5809,8 +5816,13 @@ def plan_tasks(task_description: str, context: str = "", max_subtasks: int = 5) 
 
 
 def delegate_task(task: str, working_dir: str = "",
-                  timeout_seconds: int = 120, max_iterations: int = 10) -> str:
-    """生成子代理执行任务 — 借鉴 Claude Code AgentTool"""
+                  timeout_seconds: int = 45, max_iterations: int = 10) -> str:
+    """生成子代理执行任务 — 借鉴 Claude Code AgentTool
+
+    注意：默认总超时从 120s 收窄到 45s。子代理卡在受限工具（如沙箱禁
+    `__import__` 的 run_python_code）时，长超时会占满主代理的工具等待窗口，
+    让主界面看起来“卡住不回复”（2026-12-02 故障）。
+    """
     from brain.agent import AgentCore
 
     original_cwd = os.getcwd()
@@ -5838,20 +5850,48 @@ def delegate_task(task: str, working_dir: str = "",
             "你的任务已经明确指定，请专注于完成它，不要做额外的事。\n"
             "你有文件读写、代码搜索、Shell 执行等工具。\n"
             "完成任务后直接返回结果，不要继续调用不必要的工具。\n"
-            "如果遇到无法解决的问题，如实报告错误。"
+            "如果遇到无法解决的问题，如实报告错误。\n\n"
+            "【运行环境限制】\n"
+            "- 本运行环境是 Windows。Shell 只能用 Windows 命令（PowerShell / cmd），"
+            "不要用 cat、grep、ls 等 Linux 命令。\n"
+            "- run_python_code 在受限沙箱里运行，禁止 __import__，无法 import os / psutil / "
+            "subprocess 等模块。不要用 Python 脚本读取系统信息或执行系统命令。\n"
+            "- 查询 CPU / 内存 / 磁盘 / 显卡 / 网络等系统状态，必须直接用 get_system_info 工具；"
+            "查询当前时间用 get_current_time，查天气用 get_weather。"
+            "不要改用 Shell 或 Python 去间接获取这些信息。\n"
+            "- 某个工具报错时不要反复用同类工具重试：换一个更合适的工具，或基于已有信息直接作答。"
         )
 
-        sub_tools = [
-            t for t in TOOL_DEFINITIONS
-            if t["function"]["name"] in _SUBAGENT_ALLOWED_TOOLS
-        ]
+        # 核心工具 + 已激活技能的工具定义（如 get_system_info 来自「系统信息工具」技能）
+        sub_tool_defs = list(TOOL_DEFINITIONS)
+        try:
+            from brain.skill_manager import get_active_tool_definitions
+            sub_tool_defs.extend(get_active_tool_definitions())
+        except Exception:
+            pass
+        # 同名工具只保留一个定义，避免 OpenAI 兼容网关因重复 function name 报错。
+        _seen_tools: set[str] = set()
+        sub_tools = []
+        for t in sub_tool_defs:
+            name = (t.get("function") or {}).get("name", "")
+            if name in _SUBAGENT_ALLOWED_TOOLS and name not in _seen_tools:
+                sub_tools.append(t)
+                _seen_tools.add(name)
 
         messages = [
             {"role": "system", "content": sub_prompt},
             {"role": "user", "content": task},
         ]
 
+        # 用 timeout_seconds 作为整个子代理的时长预算：此前该参数从未被使用，
+        # 内部固定 90s×10 轮，累计可远超主代理 120s 的工具等待窗口。
+        from time import monotonic as _monotonic
+        deadline = _monotonic() + max(1, timeout_seconds)
+
         for iteration in range(max_iterations):
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                return "（子代理已超时，基于已有结果停止。请不要重复委派同一任务。）"
             try:
                 response = litellm.completion(
                     model=model,
@@ -5859,8 +5899,8 @@ def delegate_task(task: str, working_dir: str = "",
                     tools=sub_tools,
                     api_key=api_key,
                     api_base=api_base,
-                    max_tokens=4096,
-                    timeout=90,
+                    max_tokens=2048,
+                    timeout=max(5, min(90, int(remaining))),
                 )
             except Exception as e:
                 return f"子代理 API 调用失败（第{iteration+1}轮）：{e}"
@@ -5908,7 +5948,10 @@ def delegate_task(task: str, working_dir: str = "",
                     "content": str(result)[:4000],
                 })
 
-        return "（子代理达到最大迭代次数，任务未完成）"
+        return (
+            "（子代理达到最大迭代次数，任务未完成。"
+            "请不要重复委派同一任务：改用专用工具或直接基于已有信息作答。）"
+        )
 
     except Exception as e:
         return f"子代理执行失败：{e}"
@@ -6088,7 +6131,7 @@ TOOL_EXECUTORS = {
     "delegate_task":   lambda inp: delegate_task(
         task=inp["task"],
         working_dir=inp.get("working_dir", ""),
-        timeout_seconds=inp.get("timeout_seconds", 120),
+        timeout_seconds=inp.get("timeout_seconds", 45),
         max_iterations=inp.get("max_iterations", 10),
     ),
     # 第三阶段：任务进度追踪

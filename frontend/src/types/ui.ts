@@ -33,8 +33,9 @@ export type Message = {
   imageName?: string;
   imageStatus?: "pending" | "success" | "error";
   imageDescription?: string;
+  isEmoticon?: boolean;
   fileName?: string;
   fileSize?: number;
-  attachments?: Array<{ kind: "image" | "file"; fileName: string; path?: string }>;
+  attachments?: Array<{ kind: "image" | "file" | "emoticon"; fileName: string; path?: string }>;
   streaming?: boolean;
 };

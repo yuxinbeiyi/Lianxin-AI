@@ -61,7 +61,7 @@ export type ApiMessage = {
   content: string;
   id?: number;
   timestamp?: string;
-  attachments?: Array<{ kind: "image" | "file"; fileName: string; path?: string; url?: string; description?: string }>;
+  attachments?: Array<{ kind: "image" | "file" | "emoticon"; fileName: string; path?: string; url?: string; description?: string }>;
   // 执行任务卡片（会话消息 metadata 会被后端平铺成消息字段）
   kind?: string;
   executionTaskId?: string;

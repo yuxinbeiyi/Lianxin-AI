@@ -138,8 +138,6 @@ export function PetLive2DWindow() {
   const lastMovedRef = useRef(0);
   const positionedRef = useRef(false);
   const settingsRef = useRef<PetSettingsValues | null>(null);
-  const walkDirectionRef = useRef(0);
-  const walkTimerRef = useRef<number | null>(null);
 
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -641,10 +639,6 @@ export function PetLive2DWindow() {
       face,
       bubbles,
       await PredefinedMenuItem.new({ item: "Separator" }),
-      await MenuItem.new({ text: "向左移动", action: () => setWalk(-1) }),
-      await MenuItem.new({ text: "向右移动", action: () => setWalk(1) }),
-      await MenuItem.new({ text: "停止移动", action: () => setWalk(0) }),
-      await PredefinedMenuItem.new({ item: "Separator" }),
       await MenuItem.new({ text: "试播说话动作", action: () => { sendToPlayer({ type: "react", name: "nod", priority: 2 }); startPreview(12000); } }),
       await MenuItem.new({ text: "停止试播", action: () => { previewUntilRef.current = 0; updateTalking(); } }),
       await MenuItem.new({ text: "隐藏/显示对话窗口", action: () => { void emit("pet-toggle-chat"); } }),
@@ -653,32 +647,6 @@ export function PetLive2DWindow() {
     const menu = await Menu.new({ items });
     await menu.popup().catch(() => undefined);
   };
-
-  const setWalk = (direction: number) => {
-    walkDirectionRef.current = direction;
-    if (!direction) {
-      if (walkTimerRef.current) { clearInterval(walkTimerRef.current); walkTimerRef.current = null; }
-      return;
-    }
-    if (walkTimerRef.current) clearInterval(walkTimerRef.current);
-    walkTimerRef.current = setInterval(async () => {
-      try {
-        const window = windowRef.current;
-        const factor = await window.scaleFactor();
-        const monitor = await currentMonitor();
-        const [position, size] = await Promise.all([window.outerPosition(), window.outerSize()]);
-        const area = monitor?.workArea;
-        let x = position.x + walkDirectionRef.current * 2 * factor;
-        if (area) x = Math.max(area.position.x, Math.min(x, area.position.x + area.size.width - size.width));
-        await window.setPosition(new PhysicalPosition(Math.round(x), Math.round(position.y)));
-        void emitMoved();
-      } catch {
-        // ignore.
-      }
-    }, 40);
-  };
-
-  useEffect(() => () => { if (walkTimerRef.current) clearInterval(walkTimerRef.current); }, []);
 
   // 把点击位置换算到人物包围盒内的归一化坐标，供多个敏感区域复用。
   const normalizedHit = (x: number, y: number) => {

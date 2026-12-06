@@ -24,7 +24,7 @@ from PyQt5.QtCore import QThread, pyqtSignal
 from brain.agent import AgentCore
 from brain.decision import decide
 from config import get_qq_bridge_config, get_qq_timing_config
-from utils.emotion_manager import parse_emotion_tag, get_random_emotion_image
+from utils.emotion_manager import parse_emotion_tag
 from utils.settings import get_settings
 
 
@@ -2308,8 +2308,7 @@ class QQBridgeWorker(QThread):
         """从 agent._last_emotion 获取情绪（文本中标签已被 agent.chat() 剥离）。
         返回原文本不变（已为干净文本）。
         """
-        from utils.emotion_manager import get_random_emotion_image
-        import random
+        from utils.emotion_manager import pick_emotion_image
 
         self._pending_emotion_q = None
         self._pending_emotion_img = None
@@ -2317,16 +2316,10 @@ class QQBridgeWorker(QThread):
         # 从 agent 读取情绪（标签已在 agent.chat() 中剥离并存储）
         emotion = getattr(agent, '_last_emotion', None) if agent else None
         if emotion:
-            try:
-                from utils.settings import get_settings
-                prob = get_settings().emotion_probability
-            except Exception:
-                prob = 0.6
-            if random.random() < prob:
-                img = get_random_emotion_image(emotion)
-                if img:
-                    self._pending_emotion_q = emotion
-                    self._pending_emotion_img = img
+            img = pick_emotion_image(emotion=emotion)
+            if img:
+                self._pending_emotion_q = emotion
+                self._pending_emotion_img = img
         else:
             # 诊断日志：LLM 未输出情绪标签（仅首次出现时记录）
             raw = getattr(agent, '_last_raw_response', '') if agent else ''
@@ -3570,14 +3563,13 @@ async def _send_message(self, target_id: int, text: str, is_group: bool = False)
     else:
         await self._send_private_msg(target_id, text)
     
-    # 概率发送图片
-    import random
-    if emotion and random.random() < 0.6:
-        img_path = get_random_emotion_image(emotion)
-        if img_path:
-            # OneBot 发送图片的 CQ 码格式: [CQ:image,file=本地路径]
-            image_cq = f"[CQ:image,file={img_path}]"
-            if is_group:
-                await self._send_group_msg(target_id, image_cq)
-            else:
-                await self._send_private_msg(target_id, image_cq)
+    # 按全局概率发送表情包图片（与桌面端共用同一入口）
+    from utils.emotion_manager import pick_emotion_image
+    img_path = pick_emotion_image(emotion=emotion)
+    if img_path:
+        # OneBot 发送图片的 CQ 码格式: [CQ:image,file=本地路径]
+        image_cq = f"[CQ:image,file={img_path}]"
+        if is_group:
+            await self._send_group_msg(target_id, image_cq)
+        else:
+            await self._send_private_msg(target_id, image_cq)

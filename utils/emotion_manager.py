@@ -1,5 +1,7 @@
 import os
 import random
+import shutil
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -162,3 +164,141 @@ def infer_emotion_from_text(text: str) -> Optional[str]:
 
     # ── 以上都不匹配 → 默认 ──
     return "默认"
+
+
+def _fit_emotion_frame(frame, size: int):
+    """裁掉透明留白，再等比缩放至最大边不超过 size（小图会放大到上限）。"""
+    from PIL import Image, ImageOps
+
+    bbox = frame.getchannel("A").getbbox()
+    if bbox:
+        frame = frame.crop(bbox)
+    return ImageOps.contain(frame, (int(size), int(size)), Image.Resampling.LANCZOS)
+
+
+def compress_emotion_image(image_path: str, size: int = 100) -> Optional[str]:
+    """把表情包压缩为最大边 100px 的紧致 PNG，存入前端可加载的托管目录。
+
+    先裁掉素材自带的透明留白，再等比缩放（小图适度放大到上限），输出尺寸
+    就是表情可见内容尺寸，前端气泡可自动贴合，不再出现大框套小图。
+    GIF 取首帧转为静态 PNG；原始素材不会被修改或删除，副本数量受限。
+    """
+    try:
+        from PIL import Image
+
+        src = Path(str(image_path or ""))
+        if not src.is_file():
+            return None
+        root = Path.home() / ".lianxin" / "images"
+        root.mkdir(parents=True, exist_ok=True)
+        dst = root / f"emote_{time.time_ns()}.png"
+        with Image.open(src) as raw:
+            frame = _fit_emotion_frame(raw.convert("RGBA"), size)
+            frame.save(dst, "PNG", optimize=True)
+        files = sorted(
+            root.glob("emote_*.png"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        for old in files[30:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return str(dst)
+    except Exception:
+        return None
+
+
+def normalize_emotion_thumbnail(image_path: str, size: int = 100) -> bool:
+    """把旧版带透明画布的 emote_*.png 就地改为紧致尺寸，供历史消息复用。
+
+    仅在检测到透明留白时重写文件，采用临时文件 + 原子替换，避免与并发读取冲突。
+    """
+    try:
+        from PIL import Image
+
+        target = Path(str(image_path or ""))
+        if not target.is_file():
+            return False
+        with Image.open(target) as raw:
+            frame = raw.convert("RGBA")
+            bbox = frame.getchannel("A").getbbox()
+            if not bbox or bbox == (0, 0, frame.width, frame.height):
+                return False
+            tight = _fit_emotion_frame(frame, size)
+            tmp = target.with_name(f"{target.stem}_norm.png")
+            tight.save(tmp, "PNG", optimize=True)
+        os.replace(tmp, target)
+        return True
+    except Exception:
+        try:
+            tmp.unlink()
+        except Exception:
+            pass
+        return False
+
+
+def pick_emotion_image(emotion: Optional[str] = None, agent=None) -> Optional[str]:
+    """按全局概率配置，为当前情绪抽取一张表情包。
+
+    桌面端与 QQ 桥接共用此入口，保证“表情图片发送概率”在两条渠道一致生效。
+    未触发概率、无情绪或无素材时返回 None。
+    """
+    if not emotion and agent is not None:
+        emotion = getattr(agent, "_last_emotion", None)
+    if not emotion:
+        return None
+    try:
+        from utils.settings import get_settings
+        prob = float(get_settings().emotion_probability)
+    except Exception:
+        prob = 0.6
+    try:
+        threshold = max(0.0, min(1.0, prob))
+    except (TypeError, ValueError):
+        threshold = 0.6
+    if random.random() >= threshold:
+        return None
+    image = get_random_emotion_image(emotion)
+    if not image:
+        return None
+    # 发送前统一压缩为 100×100，桌面端与 QQ 端共用同一份缩略图
+    return compress_emotion_image(image) or image
+
+
+def stage_emotion_image(image_path: str, keep: int = 30) -> Optional[str]:
+    """把表情包复制到前端可加载的托管目录，返回新路径。
+
+    /api/attachments 只放行 ~/.lianxin/{images,files,observations}，
+    项目内的“表情包/”目录不在白名单，必须先复制才能被界面加载。
+    只复制、不删除用户素材，并限制副本数量避免无限增长。
+    """
+    try:
+        src = Path(str(image_path or ""))
+        if not src.is_file():
+            return None
+        managed = Path.home() / ".lianxin"
+        resolved = src.resolve()
+        for name in ("images", "files", "observations"):
+            allowed = (managed / name).resolve()
+            if resolved == allowed or allowed in resolved.parents:
+                return str(resolved)
+        root = managed / "observations"
+        root.mkdir(parents=True, exist_ok=True)
+        suffix = src.suffix or ".png"
+        dst = root / f"emote_{time.time_ns()}{suffix}"
+        shutil.copy2(src, dst)
+        files = sorted(
+            root.glob("emote_*"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        for old in files[max(0, int(keep)):]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return str(dst)
+    except Exception:
+        return None

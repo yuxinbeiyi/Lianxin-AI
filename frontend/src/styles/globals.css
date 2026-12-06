@@ -91,6 +91,8 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
 .message-actions button:hover { color: var(--lx-text); background: rgba(157,214,205,.12); }
 .image-message-bubble { display: flex; flex-direction: column; gap: 7px; max-width: 270px; }
 .image-message-bubble img { display: block; width: min(240px, 100%); max-height: 240px; object-fit: contain; border-radius: 9px; background: rgba(255,255,255,.06); }
+.emoticon-bubble { display: inline-flex; padding: 3px; border-radius: 10px 10px 10px 4px; line-height: 0; }
+.emoticon-image { display: block; width: auto; height: auto; max-width: 100px; max-height: 100px; border-radius: 6px; background: transparent; }
 .image-file-name, .image-analysis-state { color: var(--lx-text-muted); font-size: 11px; }
 .image-analysis-state { color: #a8d8cf; }
 .image-analysis-state.is-error { color: #e99b9b; }

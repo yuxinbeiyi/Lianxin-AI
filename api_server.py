@@ -153,6 +153,52 @@ def _attach_observation_to_reply(agent, observation, assistant_id_before: int) -
         _image_flow_log(f"observe_attach_failed error={exc}")
 
 
+def _attach_emotion_to_reply(agent, assistant_id_before: int) -> None:
+    """按全局概率把本轮情绪对应的表情包挂到莲心回复上。
+
+    前端只渲染 attachments[0]，因此表情包排在最前；同轮已有的观察图片
+    会一并保留，不破坏截图链路。图片先复制到托管目录，否则前端无法加载。
+    """
+    try:
+        from utils.emotion_manager import pick_emotion_image, stage_emotion_image
+
+        image = pick_emotion_image(agent=agent)
+        if not image:
+            return
+        history = agent.get_history_manager()
+        session_id = getattr(agent, "_session_id", None)
+        if history is None or session_id is None:
+            return
+        message_id = int(history.latest_message_id(session_id, "assistant"))
+        if message_id <= int(assistant_id_before or 0):
+            return
+        staged = stage_emotion_image(image)
+        if not staged:
+            _image_flow_log(f"emotion_attach_failed session={session_id} reason=stage_failed")
+            return
+        emotion = getattr(agent, "_last_emotion", "") or ""
+        emoticon = {
+            "kind": "emoticon",
+            "path": staged,
+            "fileName": Path(staged).name,
+            "description": f"表情包：{emotion}" if emotion else "表情包",
+        }
+        existing = []
+        try:
+            latest = history.get_messages_with_ids(session_id, limit=1)
+            if latest and int(latest[-1].get("id") or 0) == message_id:
+                existing = list(latest[-1].get("attachments") or [])
+        except Exception:
+            existing = []
+        attachments = [emoticon] + [
+            item for item in existing if str(item.get("path") or "") != staged
+        ]
+        history.attach_metadata_to_message(message_id, {"attachments": attachments})
+        bridge_log.log("表情包", f"桌面端 {emotion or '?'} -> {staged}")
+    except Exception as exc:
+        bridge_log.log("表情包", f"桌面端附加失败: {exc}")
+
+
 def _clean_vision_description(text: str) -> str:
     """把视觉模型返回的原始描述整理成中性素材。
 
@@ -1240,6 +1286,7 @@ class LianxinBridge:
                 _attach_observation_to_reply(
                     agent, pending_observation[0], assistant_id_before
                 )
+                _attach_emotion_to_reply(agent, assistant_id_before)
             finally:
                 self._busy = False
         return {
@@ -1453,6 +1500,7 @@ class LianxinBridge:
                     _attach_observation_to_reply(
                         agent, pending_observation[0], assistant_id_before
                     )
+                    _attach_emotion_to_reply(agent, assistant_id_before)
                     pending_observation[0] = None
                     if quote_text:
                         agent.get_history_manager().update_latest_message_content(
@@ -5886,6 +5934,14 @@ class Handler(BaseHTTPRequestHandler):
                 allowed = [Path.home() / ".lianxin" / "images", Path.home() / ".lianxin" / "files", Path.home() / ".lianxin" / "observations"]
                 if not any(target == root.resolve() or root.resolve() in target.parents for root in allowed) or not target.is_file():
                     return self._send({"error": "attachment not found"}, 404)
+                # 历史消息里的旧版表情包带透明画布，首次读取时就地理顺为紧致尺寸，
+                # 避免旧消息仍显示“大框套小图”；只处理本应用生成的表情包缩略图。
+                if target.parent.name == "images" and target.name.startswith("emote_") and target.suffix.lower() == ".png":
+                    try:
+                        from utils.emotion_manager import normalize_emotion_thumbnail
+                        normalize_emotion_thumbnail(str(target))
+                    except Exception:
+                        pass
                 raw = target.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")

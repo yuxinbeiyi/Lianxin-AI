@@ -62,6 +62,10 @@ export function PetSpriteWindow() {
   const scaleFactorRef = useRef(1);
   const lastMovedRef = useRef(0);
 
+  // 说话时是否弹跳：设置未加载完成前保持默认开启，与设置面板默认值一致。
+  // 关闭后说话期间退化为呼吸动画，而不是套用 is-speaking 的弹跳动画。
+  const bounceEnabled = settings?.speakingBounce ?? true;
+
   const renderedState = speaking ? speakingState
     : thinking ? thinkingState
       : walkDirection ? (walkDirection < 0 ? "walk_left" : "walk_right")
@@ -335,15 +339,19 @@ export function PetSpriteWindow() {
       className="pet-stage"
       onPointerDown={(event) => {
         if (event.button === 0) void getCurrentWindow().startDragging().catch(() => undefined);
-        else if (event.button === 1) { event.preventDefault(); void showMenu(); }
+        else if (event.button === 1) {
+          // 中键：隐藏/显示对话窗口（与 Live2D 模式一致）。
+          event.preventDefault();
+          void emit("pet-toggle-chat");
+        }
       }}
-      onContextMenu={(event) => { event.preventDefault(); void emit("pet-toggle-chat"); }}
+      onContextMenu={(event) => { event.preventDefault(); void showMenu(); }}
       onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
       onWheel={onWheel}
     >
       {currentImage && layout && (
         <img
-          className={`pet-sprite${speaking ? " is-speaking" : " is-breathing"}`}
+          className={`pet-sprite${speaking && bounceEnabled ? " is-speaking" : " is-breathing"}`}
           src={currentImage.src}
           alt=""
           draggable={false}

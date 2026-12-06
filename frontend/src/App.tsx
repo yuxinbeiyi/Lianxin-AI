@@ -194,7 +194,7 @@ function restoreMessage(
     content: string;
     timestamp?: string;
     attachments?: Array<{
-      kind: "image" | "file";
+      kind: "image" | "file" | "emoticon";
       fileName: string;
       url?: string;
       path?: string;
@@ -242,12 +242,13 @@ function restoreMessage(
         }
       : {}),
     attachments: item.attachments,
-    ...(attachment?.kind === "image"
+    ...(attachment?.kind === "image" || attachment?.kind === "emoticon"
       ? {
           imageUrl: attachment.url,
           imageName: attachment.fileName,
           imageStatus: "success" as const,
           imageDescription: attachment.description,
+          ...(attachment.kind === "emoticon" ? { isEmoticon: true } : {}),
         }
       : attachment?.kind === "file"
         ? { kind: "file" as const, fileName: attachment.fileName }
@@ -828,15 +829,27 @@ function MessageItem({
               ))}
             </div>
           )}
-          <div
-            className={`message-bubble image-message-bubble ${message.role === "user" ? "user-bubble" : ""}`}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              onContextMenu?.(event, message);
-            }}
-          >
-            <ImageMessageContent message={message} />
-          </div>
+          {message.isEmoticon ? (
+            <div
+              className={`message-bubble emoticon-bubble ${message.role === "user" ? "user-bubble" : ""}`}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                onContextMenu?.(event, message);
+              }}
+            >
+              <img className="emoticon-image" src={message.imageUrl} alt="表情包" />
+            </div>
+          ) : (
+            <div
+              className={`message-bubble image-message-bubble ${message.role === "user" ? "user-bubble" : ""}`}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                onContextMenu?.(event, message);
+              }}
+            >
+              <ImageMessageContent message={message} />
+            </div>
+          )}
         </div>
       </div>
     );
