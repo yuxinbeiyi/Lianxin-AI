@@ -88,6 +88,23 @@ BUBBLE_WHITELIST = frozenset({
 CUE_COOLDOWN_SEC = {"strong": 8.0, "medium": 15.0}
 MEDIUM_HIT_RATE = 0.35
 
+# ── v3 情绪状态接入（P2） ─────────────────────────────────
+# 这些事件由 brain/emotional/appraisal.py 产生。任务/边界/困扰类事件一律否决脸红。
+_V3_VETO_EVENTS = frozenset({
+    "task_discussion", "boundary_violation", "boundary_dismiss",
+    "being_ordered", "user_distress", "brushed_off",
+})
+_V3_WARM_BOOST_EVENTS = frozenset({"warm_connection"})
+_V3_NEGATIVE_MOOD = frozenset({"agitated", "depressed", "sullen"})
+_V3_POSITIVE_MOOD = frozenset({"pleased", "excited", "content"})
+# 比强信号词表更宽的「温暖/肯定」提示，用于 v3 提权的语义兜底。
+_V3_COMPLIMENT_HINT = re.compile(
+    r"(?:谢谢|感谢|多谢|辛苦|贴心|温柔|可靠|帮了?大忙|你真好|太感谢|真贴心|辛苦啦)",
+)
+_TURN_SNAPSHOT_TTL_SEC = 90.0
+_TURN_SNAPSHOT_LOCK = threading.Lock()
+_TURN_SNAPSHOT: Optional[dict] = None
+
 # ── 进程内限频状态 ─────────────────────────────────────────
 _CUE_LOCK = threading.Lock()
 _LAST_EMITTED_AT = 0.0
@@ -96,25 +113,92 @@ _LAST_EMITTED_LABEL = ""
 
 
 def reset_cue_state() -> None:
-    """清空限频状态，供设置变更与单元测试使用。"""
-    global _LAST_EMITTED_AT, _LAST_EMITTED_LEVEL, _LAST_EMITTED_LABEL
+    """清空限频状态与 v3 快照，供设置变更与单元测试使用。"""
+    global _LAST_EMITTED_AT, _LAST_EMITTED_LEVEL, _LAST_EMITTED_LABEL, _TURN_SNAPSHOT
     with _CUE_LOCK:
         _LAST_EMITTED_AT = 0.0
         _LAST_EMITTED_LEVEL = ""
         _LAST_EMITTED_LABEL = ""
+    with _TURN_SNAPSHOT_LOCK:
+        _TURN_SNAPSHOT = None
 
 
-def _vetoed(user_text: str, reply_text: str) -> bool:
+def note_turn_affect(user_text: str, affect: Optional[dict], mood_cluster: str = "") -> None:
+    """记录本轮 v3 情绪评估结果，供紧随其后的 cue 请求一次性消费。
+
+    只在进程内流转，不落库、不写对话原文；只保留 event_type / confidence /
+    mood_cluster 等判定所需字段。
+    """
+    global _TURN_SNAPSHOT
+    source = dict(affect or {})
+    snapshot = {
+        "user_text": str(user_text or "")[:500],
+        "event_type": str(source.get("event_type") or ""),
+        "confidence": float(source.get("confidence") or 0.0),
+        "mood_cluster": str(mood_cluster or ""),
+        "created_at": time.monotonic(),
+    }
+    with _TURN_SNAPSHOT_LOCK:
+        _TURN_SNAPSHOT = snapshot
+
+
+def take_turn_affect(user_text: str) -> Optional[dict]:
+    """一次性消费本轮 v3 快照；文本不匹配或超时则返回 None（安全降级为 P0 规则）。
+
+    不匹配时不消费快照，避免一次误调用破坏真实轮次的 v3 状态。
+    """
+    global _TURN_SNAPSHOT
+    incoming = str(user_text or "").strip()
+    # 没有用户原话时不能用 v3 快照：无法确认对应的评估轮次。
+    if not incoming:
+        return None
+    with _TURN_SNAPSHOT_LOCK:
+        snapshot = _TURN_SNAPSHOT
+        if not snapshot:
+            return None
+        recorded = str(snapshot.get("user_text") or "").strip()
+        if not recorded or (incoming not in recorded and recorded not in incoming):
+            return None
+        if time.monotonic() - float(snapshot.get("created_at", 0)) > _TURN_SNAPSHOT_TTL_SEC:
+            _TURN_SNAPSHOT = None
+            return None
+        _TURN_SNAPSHOT = None
+    return {
+        "event_type": snapshot.get("event_type", ""),
+        "confidence": snapshot.get("confidence", 0.0),
+        "mood_cluster": snapshot.get("mood_cluster", ""),
+    }
+
+
+def _vetoed(user_text: str, reply_text: str, affect: Optional[dict] = None) -> bool:
     combined = f"{user_text}\n{reply_text}"
     if _VETO_PATTERN.search(combined):
         return True
     # 技术讨论没有正向情感信号时不参与脸红/害羞反馈。
     if _TECH_PATTERN.search(user_text) and not _STRONG_HINT.search(user_text):
         return True
+    # v3 硬否决：任务讨论、边界侵犯、被命令、用户困扰等都不应触发脸红。
+    meta = affect or {}
+    if str(meta.get("event_type") or "") in _V3_VETO_EVENTS:
+        return True
+    # v3 负向心境下，除非有直接夸奖/亲密表达，否则不触发正向脸红。
+    mood = str(meta.get("mood_cluster") or "")
+    if mood in _V3_NEGATIVE_MOOD and not _STRONG_HINT.search(user_text):
+        return True
     return False
 
 
-def _pick_signal(user_text: str, reply_text: str):
+def _v3_boosted(user_text: str, affect: Optional[dict]) -> bool:
+    """warm_connection + 肯定/感谢语境 + 足够置信度 → 中信号提权为强信号。"""
+    meta = affect or {}
+    if str(meta.get("event_type") or "") not in _V3_WARM_BOOST_EVENTS:
+        return False
+    if float(meta.get("confidence") or 0.0) < 0.7:
+        return False
+    return bool(_V3_COMPLIMENT_HINT.search(user_text)) or bool(_STRONG_HINT.search(user_text))
+
+
+def _pick_signal(user_text: str, reply_text: str, affect: Optional[dict] = None):
     """返回 (label, source, reactions, bubble, level) 或 None。"""
     for label, source, pattern, reactions, bubble in _STRONG_PATTERNS:
         if re.search(pattern, user_text):
@@ -122,14 +206,19 @@ def _pick_signal(user_text: str, reply_text: str):
     if _TAG_PATTERN.search(reply_text):
         return "delighted", "tag", ["shysmile"], "sparkle", "strong"
 
+    boosted = _v3_boosted(user_text, affect)
     mediums = [
         (label, source, reactions, bubble)
         for label, source, pattern, reactions, bubble in _MEDIUM_PATTERNS
         if re.search(pattern, user_text)
     ]
-    if mediums and random.random() < MEDIUM_HIT_RATE:
-        label, source, reactions, bubble = mediums[0]
-        return label, source, list(reactions), bubble, "medium"
+    if mediums:
+        if boosted or random.random() < MEDIUM_HIT_RATE:
+            label, source, reactions, bubble = mediums[0]
+            return label, source, list(reactions), bubble, "strong" if boosted else "medium"
+    # v3 提权且规则词表未命中时，用「温暖肯定」语义兜底生成一次轻度脸红。
+    if boosted:
+        return "delighted", "v3", ["blush"], "heart", "strong"
     return None
 
 
@@ -139,16 +228,22 @@ def _allowed(reactions: list[str], bubble: str) -> bool:
     )
 
 
-def build_live2d_cue(user_text: str, reply_text: str) -> Optional[dict]:
-    """根据一轮对话的用户消息与回复生成 cue；不满足条件时返回 None。"""
+def build_live2d_cue(
+    user_text: str, reply_text: str, affect: Optional[dict] = None
+) -> Optional[dict]:
+    """根据一轮对话的用户消息与回复生成 cue；不满足条件时返回 None。
+
+    ``affect`` 为本轮 v3 情绪快照（来自 note/take_turn_affect）。不传时行为
+    与 P0 规则版完全一致，保证 v3 关闭或快照缺失时安全降级。
+    """
     user = str(user_text or "")
     reply = str(reply_text or "")
     if not user.strip() and not reply.strip():
         return None
-    if _vetoed(user, reply):
+    if _vetoed(user, reply, affect):
         return None
 
-    signal = _pick_signal(user, reply)
+    signal = _pick_signal(user, reply, affect)
     if not signal:
         return None
     label, source, reactions, bubble, level = signal

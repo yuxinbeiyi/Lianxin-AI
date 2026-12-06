@@ -1036,6 +1036,22 @@ class EmotionManager:
         return needs, emotions, labels.get(state.mood_cluster, "平稳")
 
     @_synchronized
+    def get_live2d_mood(
+        self,
+        *,
+        persona_snapshot=None,
+        subject_id: str = DEFAULT_SUBJECT_ID,
+    ) -> str:
+        """轻量读取当前 mood cluster，供桌宠 cue 使用。
+
+        只读内存中的状态快照（必要时从 store 加载一次），不做 get_debug_info()
+        那样的事件统计与调试聚合查询。
+        """
+        key = self._resolve_key(persona_snapshot=persona_snapshot, subject_id=subject_id)
+        with self._lock:
+            state = self._get_state(*key)
+            return str(state.mood_cluster or "")
+
     def get_debug_info(self, *, persona_snapshot=None) -> dict:
         key = self._resolve_key(persona_snapshot=persona_snapshot)
         now = time.time()

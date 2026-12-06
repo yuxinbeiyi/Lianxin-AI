@@ -4102,10 +4102,12 @@ class LianxinBridge:
                 raise ValueError("无效的动作状态")
             return {"emotion": "", "state": state}
         if event == "live2d_cue":
-            from utils.live2d_cue import build_live2d_cue
+            from utils.live2d_cue import build_live2d_cue, take_turn_affect
+            user_text = str(payload.get("userText") or "")
             return {"cue": build_live2d_cue(
-                str(payload.get("userText") or ""),
+                user_text,
                 str(payload.get("replyText") or ""),
+                affect=take_turn_affect(user_text),
             )}
         raise ValueError("无效的桌宠行为事件")
 

@@ -580,7 +580,7 @@ export type Live2DCue = {
   id: string;
   label: "delighted" | "embarrassed" | "affectionate";
   level: "strong" | "medium";
-  source: "user" | "assistant" | "tag";
+  source: "user" | "assistant" | "tag" | "v3";
   phase: "on_reply" | "post_tts";
   reactions: string[];
   bubble: string;

@@ -1034,7 +1034,7 @@ class AgentCore:
                     for item in self.history[-4:]
                     if item.get("content")
                 ]
-                _get_emotion_mgr().prepare_turn(
+                _affect = _get_emotion_mgr().prepare_turn(
                     user_message,
                     recent_messages=recent_text,
                     persona_snapshot=persona_snapshot,
@@ -1044,6 +1044,20 @@ class AgentCore:
                     source_message_id=user_message_id,
                     allow_memory=not self._request_memory_writes_blocked,
                 )
+                # 把本轮 v3 评估结果留给紧随其后的桌宠 cue 请求一次性消费。
+                # 这是进程内快照，不写库、不传原文；任何失败都不影响回复生成。
+                try:
+                    from utils.live2d_cue import note_turn_affect
+                    _mood = _get_emotion_mgr().get_live2d_mood(
+                        persona_snapshot=persona_snapshot, subject_id="owner"
+                    )
+                    note_turn_affect(
+                        user_message,
+                        _affect.to_dict() if hasattr(_affect, "to_dict") else None,
+                        _mood,
+                    )
+                except Exception as exc:
+                    logger.debug("桌宠 cue 的 v3 快照记录失败: %s", exc)
             except Exception as exc:
                 logger.warning("涟漪 v3 本轮评估失败，继续使用基础人格: %s", exc)
 
