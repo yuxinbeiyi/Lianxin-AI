@@ -13,6 +13,8 @@ const labels: Record<string, string> = {
   segment_interval_min: "段间间隔 · 最短", segment_interval_max: "段间间隔 · 最长", global_send_interval_min: "全局发送间隔 · 最短", global_send_interval_max: "全局发送间隔 · 最长",
   limit_enabled: "启用聊天次数限制", daily_limit_owner: "主人每日上限（当前机制不限制主人）", daily_limit_other: "其它用户每日上限", per_group_daily_limit: "单群每日上限",
   block_links: "过滤所有链接", cross_session_context_limit: "跨端参考聊天条数", voice_reply_enabled: "语音回复", segmented_reply_enabled: "启用分段发送",
+  qq_face_emojis_enabled: "启用QQ黄脸表情",
+  qq_face_mirror_probability: "镜像表情概率（用户发黄脸时）", qq_face_emotion_probability: "情绪表情概率（未命中镜像时）",
   poke_enabled: "开启拍一拍回应", poke_llm: "使用 LLM 生成回应（失败时用萌语兜底）", poke_cooldown_seconds: "拍一拍冷却时间",
 };
 const units: Record<string, string> = {
@@ -20,6 +22,7 @@ const units: Record<string, string> = {
   segment_threshold_min: "字", segment_threshold_max: "字", segment_interval_min: "秒", segment_interval_max: "秒",
   global_send_interval_min: "秒", global_send_interval_max: "秒", daily_limit_owner: "条/日", daily_limit_other: "条/日", per_group_daily_limit: "条/日",
   cross_session_context_limit: "条（0=关闭）", poke_cooldown_seconds: "秒",
+  qq_face_mirror_probability: "%", qq_face_emotion_probability: "%",
 };
 const ranges: Record<string, [number, number, number]> = {
   think_delay_min: [.5, 30, .5], think_delay_max: [.5, 30, .5], type_speed_min: [10, 2000, 10], type_speed_max: [10, 2000, 10],
@@ -27,6 +30,7 @@ const ranges: Record<string, [number, number, number]> = {
   segment_interval_min: [1, 60, .5], segment_interval_max: [1, 60, .5], global_send_interval_min: [0, 120, .5], global_send_interval_max: [0, 120, .5],
   daily_limit_owner: [5, 500, 1], daily_limit_other: [1, 999, 1], per_group_daily_limit: [5, 200, 1], cross_session_context_limit: [0, 50, 1],
   poke_cooldown_seconds: [0, 600, 1],
+  qq_face_mirror_probability: [0, 100, 5], qq_face_emotion_probability: [0, 100, 5],
 };
 const groups: Record<SocialChatChannel, Array<[string, string]>> = {
   qq: [["bridge", "桥接与即时控制"], ["timing", "回复节奏"], ["limits", "发送限制"], ["interaction", "互动与语音"]],
@@ -37,7 +41,7 @@ const fields: Record<SocialChatChannel, Record<string, Array<["timing" | "bridge
     bridge: [["bridge", "auto_start"]],
     timing: ["think_delay_min", "think_delay_max", "type_speed_min", "type_speed_max", "min_reply_interval"].map(key => ["timing", key]),
     limits: ["global_send_interval_min", "global_send_interval_max", "limit_enabled", "daily_limit_other", "cross_session_context_limit"].map(key => ["timing", key]),
-    interaction: ["voice_reply_enabled", "segmented_reply_enabled", "poke_enabled", "poke_llm", "poke_cooldown_seconds"].map(key => ["bridge", key]),
+    interaction: ["voice_reply_enabled", "segmented_reply_enabled", "qq_face_emojis_enabled", "qq_face_mirror_probability", "qq_face_emotion_probability", "poke_enabled", "poke_llm", "poke_cooldown_seconds"].map(key => ["bridge", key]),
   },
   wechat: {
     bridge: [["bridge", "auto_start"], ["bridge", "owner_id"], ["bridge", "private_scope"], ["bridge", "allowed_senders"], ["bridge", "group_reply_scope"], ["bridge", "allowed_rooms"], ["bridge", "voice_reply_enabled"]],
@@ -214,7 +218,7 @@ export function SocialChatPanel({ channel, onClose }: { channel: SocialChatChann
     <div className="global-settings-body"><nav className="global-settings-nav" aria-label={`${title}分组`}>{sectionList.map(([id, label]) => <button key={id} className={active === id ? "is-active" : ""} aria-current={active === id ? "page" : undefined} onClick={() => { setActive(id); const content = document.querySelector<HTMLElement>(".social-chat-content"); if (content) content.scrollTop = 0; }}><strong>{label}</strong><ChevronRight size={14} /></button>)}</nav>
       <main className="global-settings-content social-chat-content">
         {error && <p role="alert" className="global-settings-error">{error}</p>}
-        {!draft || !remote ? <p role="status">{notice}</p> : active === "bridge" ? <section className="global-settings-card social-chat-status-card"><header><h3>{channel === "wechat" ? "本地微信连接状态" : "桥接运行状态"}</h3><p>{channel === "wechat" ? "直连本机微信客户端：需先在电脑端登录小号并保持在线；最小化到任务栏不影响监听。" : "连接状态来自现有 QQ 桥接运行时。"}</p></header><div className={`social-chat-status ${statusTone}`} role="status"><span />{statusLabel}</div>{status?.error && <p role="alert" className="global-settings-error">{status.error}</p>}{status?.disconnectReason && <small className="social-chat-muted">断开原因：{status.disconnectReason}</small>}<div className="social-chat-actions"><button type="button" disabled={busy || Boolean(status?.running && status?.state !== "error")} onClick={() => bridgeAction(channel === "qq" && status?.state === "error" ? "retry" : "connect")}>{status?.state === "error" ? <><RefreshCw size={14} />重试</> : "连接"}</button><button type="button" className="secondary" disabled={busy || !status?.running} onClick={() => bridgeAction("disconnect")}>断开</button><button type="button" className="secondary" disabled={busy} onClick={() => void run(refreshStatus)}>刷新状态</button></div>{fields[channel].bridge.map(([section, key]) => renderField(section, key))}{channel === "qq" && <Toggle label={labels.fast_reply} checked={Boolean(status?.fastReplyEnabled)} disabled={busy} onChange={value => immediate("fast_reply", value)} />}</section> : <section className="global-settings-card"><header><h3>{activeLabel}</h3><p>{channel === "qq" && active === "interaction" ? "QQ 分段间隔沿用旧版固定的 0.1–0.4 秒；其余选项保留草稿至保存。" : "数值边界与原版控件一致，范围上下限在保存时自动排序。"}</p></header>{fields[channel][active].map(([section, key]) => renderField(section, key))}</section>}
+        {!draft || !remote ? <p role="status">{notice}</p> : active === "bridge" ? <section className="global-settings-card social-chat-status-card"><header><h3>{channel === "wechat" ? "本地微信连接状态" : "桥接运行状态"}</h3><p>{channel === "wechat" ? "直连本机微信客户端：需先在电脑端登录小号并保持在线；最小化到任务栏不影响监听。" : "连接状态来自现有 QQ 桥接运行时。"}</p></header><div className={`social-chat-status ${statusTone}`} role="status"><span />{statusLabel}</div>{status?.error && <p role="alert" className="global-settings-error">{status.error}</p>}{status?.disconnectReason && <small className="social-chat-muted">断开原因：{status.disconnectReason}</small>}<div className="social-chat-actions"><button type="button" disabled={busy || Boolean(status?.running && status?.state !== "error")} onClick={() => bridgeAction(channel === "qq" && status?.state === "error" ? "retry" : "connect")}>{status?.state === "error" ? <><RefreshCw size={14} />重试</> : "连接"}</button><button type="button" className="secondary" disabled={busy || !status?.running} onClick={() => bridgeAction("disconnect")}>断开</button><button type="button" className="secondary" disabled={busy} onClick={() => void run(refreshStatus)}>刷新状态</button></div>{fields[channel].bridge.map(([section, key]) => renderField(section, key))}{channel === "qq" && <Toggle label={labels.fast_reply} checked={Boolean(status?.fastReplyEnabled)} disabled={busy} onChange={value => immediate("fast_reply", value)} />}</section> : <section className="global-settings-card"><header><h3>{activeLabel}</h3><p>{channel === "qq" && active === "interaction" ? "QQ 分段间隔沿用旧版固定的 0.1–0.4 秒；其余选项保留草稿至保存。" : "数值边界与原版控件一致，范围上下限在保存时自动排序。"}</p></header>{fields[channel][active].map(([section, key]) => renderField(section, key))}{channel === "qq" && active === "interaction" && <small className="social-chat-muted">开启后采用独立双门：用户发黄脸时按「镜像表情概率」回同款；未命中时按「情绪表情概率」附一个内置黄脸表情（斜眼笑 / 捂脸 / doge 狗头）。两道门互不嵌套，无明确情绪映射则不发表情，也不再发送本地表情包图片。</small>}</section>}
       </main>
     </div>
     <footer className="global-settings-footer"><div className="social-chat-feedback" role="status"><p>{busy ? "正在处理，请稍候…" : notice || (dirty ? "有未保存的修改" : "配置与当前后端一致")}</p><small>{dirty ? "仍有未保存草稿" : "当前草稿已与保存配置同步"}</small></div><button type="button" className="secondary" disabled={busy || !remote} onClick={restoreDefaults}>恢复默认</button><button type="button" className="secondary" disabled={busy || !remote} onClick={() => void run(reload)}>重新加载</button><button type="button" className="secondary" disabled={busy} onClick={close}>取消</button><button type="button" className="primary" disabled={busy || !draft || !remote || !dirty} onClick={save}>立即生效</button></footer>

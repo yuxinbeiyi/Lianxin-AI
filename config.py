@@ -69,6 +69,18 @@ _SILICONFLOW_DEFAULTS = {
     "ollama_exe":              "",     # 留空自动查找 PATH / 默认安装位置
     "ollama_models_dir":       "",     # 可选：OLLAMA_MODELS，指向已有模型库
     "ollama_fallback_to_api":  True,   # 本地失败时回退云端（需已配置 API Key）
+    # ── 显存优化（原生 /api/generate options + 服务端环境变量）──
+    # num_ctx: 上下文长度。实测 qwen3vl:2b 从 4096→2048 可省约 220MB；识图任务用 2048 足够。
+    "ollama_num_ctx":          2048,
+    # num_gpu: 驻留 GPU 的层数。-1=全部层；0=纯 CPU；16=前 16 层上 GPU。
+    # 实测 2B 模型从 -1→16 显存约 2.7GB→1.26GB，代价是推理变慢。
+    "ollama_num_gpu":          -1,
+    # keep_alive: 模型驻留时长。0=用完立即释放显存；5m/15m=驻留；-1=常驻。
+    "ollama_keep_alive":       "5m",
+    # 以下两项是【服务级环境变量】，仅当 Ollama 由莲心启动时生效；外部实例需自行设置并重启。
+    # kv_cache_type: f16(默认) / q8_0(约省一半) / q4_0(约省四分之三)，需 Flash Attention。
+    "ollama_kv_cache_type":    "f16",
+    "ollama_flash_attention":  False,
 }
 
 # 已知不适合使用的视觉模型 → 迁移原因（读取配置时会自动换回默认模型）
@@ -94,6 +106,11 @@ _QQ_BRIDGE_DEFAULTS = {
     "owner_name": "主人",
     "voice_reply_enabled": True,
     "segmented_reply_enabled": True,
+    # ── QQ 内置黄脸表情（开启后仅用斜眼笑 / 捂脸 / doge，替代本地表情包图片）──
+    "qq_face_emojis_enabled": False,
+    # 独立双门：用户发黄脸时按镜像概率回同款；镜像未命中时按情绪概率附情绪表情
+    "qq_face_mirror_probability": 50,
+    "qq_face_emotion_probability": 30,
     # ── QQ 拍一拍回应（仅回复，不含反拍）────────────────
     "poke_enabled": True,
     "poke_llm": True,

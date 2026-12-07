@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Eye, EyeOff, KeyRound, LoaderCircle, RefreshCw, Save, X } from "lucide-react";
-import { lianxinApi, type ApiConfigDraft, type ApiConfigSection, type ApiConfigState } from "../services/lianxinApi";
+import { lianxinApi, type ApiConfigDraft, type ApiConfigSection, type ApiConfigState, type VisionOllamaStatus } from "../services/lianxinApi";
 import "../styles/api-config.css";
 
 const groups = [
@@ -13,6 +13,17 @@ const groups = [
 ] as const;
 type Group = typeof groups[number]["id"];
 const providers = [{ id: "deepseek", label: "自定义云端", detail: "DeepSeek / 兼容 API" }, { id: "agnes", label: "Agnes AI", detail: "独立聊天密钥" }, { id: "local", label: "本地 Ollama", detail: "本地纯聊天" }];
+
+// 显存档位：把 num_ctx / num_gpu 这类实现参数翻译成用户能判断的场景。
+// 占用数字来自 qwen3vl:2b 在本机的实测，仅作参考，不同显卡会有差异。
+const vramPresets = [
+  { id: "balanced", label: "省显存", detail: "约 2.4GB · 推荐", numCtx: 2048, numGpu: -1 },
+  { id: "speed", label: "看画面更快", detail: "约 2.7GB · 占显存最多", numCtx: 4096, numGpu: -1 },
+  { id: "minimum", label: "最少占用", detail: "约 1.3GB · 会慢一些", numCtx: 2048, numGpu: 16 },
+] as const;
+type VramPresetId = typeof vramPresets[number]["id"] | "custom";
+const describePreset = (numCtx: number, numGpu: number): VramPresetId =>
+  vramPresets.find((item) => item.numCtx === numCtx && item.numGpu === numGpu)?.id ?? "custom";
 
 function Card({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return <section className="global-settings-card"><header><h3>{title}</h3>{hint && <p>{hint}</p>}</header>{children}</section>;
@@ -41,6 +52,7 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
   const busyRef = useRef(false);
   const [notice, setNotice] = useState("正在读取 API 配置…");
   const [error, setError] = useState("");
+  const [visionState, setVisionState] = useState<VisionOllamaStatus | null>(null);
   const [testResult, setTestResult] = useState<{ message: string; reply?: string; path?: string } | null>(null);
   const contentRef = useRef<HTMLElement>(null);
   const dirty = !!draft && !!saved && (JSON.stringify(draft.sections) !== JSON.stringify(saved.sections) || clearSecrets.length > 0 || !!sourceProfile);
@@ -52,7 +64,16 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
   };
   useEffect(() => {
     let live = true;
-    lianxinApi.apiConfig().then((state) => { if (live) { accept(state); setNotice("配置已载入；修改后请保存应用"); } }).catch((cause) => { if (live) setError(errorMessage(cause)); });
+    lianxinApi.apiConfig().then(async (state) => {
+      if (!live) return;
+      accept(state); setNotice("配置已载入；修改后请保存应用");
+      if (state.sections.siliconflow.provider === "ollama") {
+        try {
+          const status = await lianxinApi.visionOllama("status");
+          if (live) setVisionState(status);
+        } catch { /* 服务未启动时保持未检查状态，不打扰用户 */ }
+      }
+    }).catch((cause) => { if (live) setError(errorMessage(cause)); });
     return () => { live = false; };
   }, []);
   useEffect(() => {
@@ -83,6 +104,12 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
   const save = () => run("正在保存并应用…", async () => {
     const updated = await lianxinApi.saveApiConfig("save", { ...payload(), name: selectedProfile });
     accept(updated); setNotice("配置已保存并应用，不会重建当前会话"); setError((updated.warnings || []).join("；"));
+    // 保存后刷新本地视觉状态，让「需要让新设置生效」之类的提示及时出现。
+    if (updated.sections.siliconflow.provider === "ollama") {
+      try { setVisionState(await lianxinApi.visionOllama("status")); } catch { setVisionState(null); }
+    } else {
+      setVisionState(null);
+    }
   });
   const reload = () => {
     if (dirty && !window.confirm("重新加载会放弃未保存的修改，是否继续？")) return;
@@ -146,17 +173,47 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
   const modelPicker = () => <><div className="api-config-actions"><button type="button" onClick={fetchModels}><RefreshCw size={14} />获取当前提供商模型</button><button type="button" onClick={() => test("connection")}>测试当前草稿连接</button></div>{models.length > 0 && <div className="api-config-models"><label className="global-settings-field"><span>筛选模型</span><input value={modelFilter} placeholder="按名称筛选" onChange={(event) => setModelFilter(event.target.value)} /></label><label className="global-settings-field"><span>选用模型</span><select aria-label="选用模型" value="" onChange={(event) => { if (event.target.value) patch(provider === "agnes" ? "agnes" : "deepseek", provider === "local" ? "local_model_name" : "model", event.target.value); }}><option value="">请选择（不影响手填）</option>{models.filter((model) => model.toLowerCase().includes(modelFilter.toLowerCase())).map((model) => <option key={model} value={model}>{model}</option>)}</select></label></div>}</>;
 
   const visionProvider = String(draft?.sections.siliconflow.provider || "api");
-  const visionAction = (action: "status" | "start" | "stop") => void run(
-    action === "stop" ? "正在停止由莲心托管的 Ollama…" : action === "start" ? "正在启动本地视觉服务…" : "正在检查本地视觉服务…",
-    async () => {
-      const result = await lianxinApi.visionOllama(action);
-      if (action === "stop") {
-        setNotice(result.stopped ? `已结束由莲心启动的 Ollama（PID ${result.pid ?? "?"}）；用户自己启动的实例不受影响` : "当前没有由莲心启动的 Ollama 进程");
-      } else {
-        setNotice(`本地视觉：${result.status}${result.managed ? "（莲心托管）" : "（外部服务或已停止）"}${result.modelPresent ? " · 视觉模型已就绪" : " · 视觉模型未就绪"}`);
-      }
-    },
-  );
+  const vramPresetId = describePreset(Number(draft?.sections.siliconflow.ollama_num_ctx), Number(draft?.sections.siliconflow.ollama_num_gpu));
+  const visionAction = (action: "status" | "start" | "warmup" | "reload" | "unload" | "stop") => {
+    if ((action === "reload" || action === "warmup") && dirty) {
+      setError("设置改动还没保存。请先点右下角「保存并应用」，再让新设置生效。");
+      setNotice("未保存的设置不会作用于已运行的本地模型。");
+      return;
+    }
+    void run(
+      action === "stop" ? "正在关闭本地视觉服务…"
+        : action === "unload" ? "正在释放显存…"
+          : action === "reload" ? "正在按当前设置重新加载模型…"
+            : action === "warmup" ? "正在准备本地识图（首次约需几秒）…"
+              : action === "start" ? "正在启动本地视觉服务…" : "正在检查本地视觉服务…",
+      async () => {
+        const result = await lianxinApi.visionOllama(action);
+        if (action === "stop") {
+          setVisionState(null);
+          setNotice(result.stopped ? "已关闭由莲心启动的本地服务；你自己打开的服务不受影响。" : "当前没有由莲心启动的服务。");
+          return;
+        }
+        setVisionState(result);
+        if (result.status === "warmup_failed" || result.status === "unload_failed") {
+          setError(`操作失败：${result.warmup ?? "未知原因"}`);
+          return;
+        }
+        const hints: Record<string, string> = {
+          loaded: "本地识图已就绪，莲心现在可以看懂画面了。",
+          already_loaded: "本地识图已就绪，无需重复加载。",
+          unloaded: "显存已释放；下次识图时会自动重新加载。",
+        };
+        setNotice(hints[result.warmup ?? ""] ?? "本地视觉状态已更新。");
+      },
+    );
+  };
+  const applyVramPreset = (id: VramPresetId) => {
+    const preset = vramPresets.find((item) => item.id === id);
+    if (!preset) return;
+    patch("siliconflow", "ollama_num_ctx", preset.numCtx);
+    patch("siliconflow", "ollama_num_gpu", preset.numGpu);
+    setNotice(`已选择「${preset.label}」。请点右下角「保存并应用」，再点「让新设置生效」。`);
+  };
   const provider = String(draft?.sections.deepseek.provider || "deepseek");
   const liveProvider = String(saved?.sections.deepseek.provider || "deepseek");
   const liveModel = saved ? String(liveProvider === "agnes" ? saved.sections.agnes.model : saved.sections.deepseek[liveProvider === "local" ? "local_model_name" : "model"]) : "";
@@ -188,19 +245,80 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
           </>}
           {active === "qq_bridge" && <Card title="NapCat QQ 桥接" hint="先在 NapCat 中启用 OneBot WebSocket。独立 QQ 设置页的语音、分段、时序与令牌不会被此处覆盖。">{field("qq_bridge", "qq_account", "机器人 QQ 号")}{field("qq_bridge", "ws_url", "WebSocket 地址")}{field("qq_bridge", "owner_qq", "主人 QQ 号")}{field("qq_bridge", "owner_name", "主人的称呼")}{toggle("qq_bridge", "enabled", "程序启动时自动连接 QQ", "保存后更新桥接参数；不会因测试而自动连接。")}</Card>}
           {active === "siliconflow" && <>
-            <Card title="视觉理解后端" hint="切换只修改草稿，保存应用后下一次识图生效；选 Ollama 时不使用云端视觉 Key。">
-              {select("siliconflow", "provider", "视觉理解模式", [["api", "云端 API（SiliconFlow）"], ["ollama", "本地 Ollama"]])}
-              <div className="api-config-actions"><button type="button" onClick={() => visionAction("status")}>检查本地服务</button></div>
+            <Card title="让莲心看懂画面" hint="选云端需要联网并消耗额度；选本地不用联网，但需要显卡和一次性的模型准备。">
+              <div className="vision-mode-picker" role="group" aria-label="视觉理解方式">
+                <button type="button" className={visionProvider === "api" ? "is-active" : ""} aria-pressed={visionProvider === "api"} onClick={() => patch("siliconflow", "provider", "api")}>
+                  <strong>云端识别</strong><small>设置简单，识别能力强，需要联网和 API Key</small>
+                </button>
+                <button type="button" className={visionProvider === "ollama" ? "is-active" : ""} aria-pressed={visionProvider === "ollama"} onClick={() => patch("siliconflow", "provider", "ollama")}>
+                  <strong>本机识别</strong><small>不用联网，图片留在本机，需要显卡</small>
+                </button>
+              </div>
+              <p className="api-config-help">这里只改草稿；点右下角「保存并应用」后，下一次识图才会使用新方式。</p>
             </Card>
-            {visionProvider === "ollama" ? <Card title="Ollama 本地视觉" hint="需先导入带视觉投影的 GGUF 模型。由莲心拉起的服务在切回 API / 关闭莲心时自动结束；用户自己启动的 Ollama 不会被结束。">
-              {field("siliconflow", "ollama_base_url", "Ollama 地址（OpenAI 兼容端点）")}
-              {field("siliconflow", "ollama_model", "视觉模型名", { placeholder: "qwen3vl:2b" })}
-              {toggle("siliconflow", "ollama_auto_start", "需要时由莲心启动 Ollama", "不勾选则只连接已运行的服务，莲心不启动也不结束任何进程。")}
-              {field("siliconflow", "ollama_exe", "ollama.exe 路径（可选）", { placeholder: "留空自动查找" })}
-              {field("siliconflow", "ollama_models_dir", "模型库目录（可选，OLLAMA_MODELS）")}
-              {toggle("siliconflow", "ollama_fallback_to_api", "本地失败时回退云端 API", "需保留 SiliconFlow API Key；本地不可用时自动改用云端。")}
-              <div className="api-config-actions"><button type="button" onClick={() => visionAction("start")}>启动 / 刷新状态</button><button type="button" onClick={() => visionAction("stop")}>停止莲心托管的 Ollama</button></div>
-            </Card> : <Card title="SiliconFlow 视觉连接" hint="使用独立视觉密钥和模型；同时为 SiliconFlow 创作生图提供凭据。">{secret("siliconflow", "api_key", "SiliconFlow API Key")}{field("siliconflow", "base_url", "Base URL")}{field("siliconflow", "vision_model", "视觉模型")}</Card>}
+            {visionProvider === "ollama" ? <>
+              <Card title="本机识图状态" hint="下面的说明会告诉你当前能不能用，以及需不需要操作。">
+                {visionState?.ready ? (
+                  <div className={`vision-status ${visionState.modelLoaded ? "is-ready" : "is-pending"}`} role="status">
+                    <div className="vision-status-head"><strong>{visionState.modelLoaded ? "已就绪，可以直接用" : "服务已启动，模型还没装入显卡"}</strong><span>{visionState.managed ? "由莲心管理" : "你已打开的服务"}</span></div>
+                    <p>{visionState.modelLoaded
+                      ? `莲心现在能看懂画面了，本机模型占用约 ${((visionState.vramActual?.loadedBytes ?? 0) / 1073741824).toFixed(1)}GB 显存。`
+                      : visionState.modelPresent
+                        ? "下一次识图时会自动装入，也可以点下面的「立即装入」提前准备好。"
+                        : "还没找到视觉模型，请先在高级设置里确认模型名称。"}</p>
+                    {visionState.vramConfig && visionState.vramActual?.contextLength && visionState.vramActual.contextLength !== visionState.vramConfig.num_ctx && (
+                      <p className="vision-status-warn">当前装入了旧的设置，点「让新设置生效」即可切换。</p>
+                    )}
+                    {visionState.vramConfig?.kvCacheType && visionState.vramConfig.kvCacheType !== "f16" && !visionState.vramConfig.serverEnvEffective && (
+                      <p className="vision-status-warn">你选的「缓存压缩」只在莲心自己启动服务时有效；当前服务是你打开的，这项暂未生效。</p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="vision-status is-pending" role="status">
+                    <div className="vision-status-head"><strong>{visionState ? "本机服务还没启动" : "还没检查本机服务"}</strong><span>本地识图</span></div>
+                    <p>{visionState ? "可以点下面的「检查状态」，或由莲心在需要时自动启动。" : "点下面的「检查状态」看看本机能不能用。"}</p>
+                  </div>
+                )}
+                <div className="api-config-actions">
+                  <button type="button" onClick={() => visionAction("status")}>检查状态</button>
+                  <button type="button" className="is-primary" onClick={() => visionAction("warmup")}>立即装入 / 刷新</button>
+                  <button type="button" onClick={() => visionAction("reload")}>让新设置生效</button>
+                  <button type="button" onClick={() => visionAction("unload")}>释放显存</button>
+                </div>
+              </Card>
+              <Card title="显存用多少" hint="选一个适合你显卡的模式。显存占用越低，识图速度通常越慢；下面的数字是本机的实测参考。">
+                <div className="vision-preset-picker" role="group" aria-label="显存模式">
+                  {vramPresets.map((item) => (
+                    <button type="button" key={item.id} className={vramPresetId === item.id ? "is-active" : ""} aria-pressed={vramPresetId === item.id} onClick={() => applyVramPreset(item.id)}>
+                      <strong>{item.label}{item.id === "balanced" && <em>推荐</em>}</strong><small>{item.detail}</small>
+                    </button>
+                  ))}
+                </div>
+                {vramPresetId === "custom" && <p className="api-config-help">当前是自定义设置；展开「高级设置」可以手动调整。</p>}
+                <p className="api-config-help">改完请先保存并应用，再点上面「让新设置生效」。模型不使用时会自动释放显存（当前设置：{String(draft?.sections.siliconflow.ollama_keep_alive) === "0" ? "用完立即释放" : String(draft?.sections.siliconflow.ollama_keep_alive) === "-1" ? "一直保留" : `${String(draft?.sections.siliconflow.ollama_keep_alive)}后释放`}）。</p>
+              </Card>
+              <Card title="本机识别设置" hint="一般不用改；只有在模型装不上、或想用自己下载的模型时才需要展开。">
+                {field("siliconflow", "ollama_model", "模型名称", { placeholder: "qwen3vl:2b" })}
+                {toggle("siliconflow", "ollama_auto_start", "需要时自动启动本机服务", "不勾选则只连接你已经打开的服务，莲心不会启动或关闭它。")}
+                {toggle("siliconflow", "ollama_fallback_to_api", "本机不可用时改用云端", "需保留云端 API Key；本机出问题时自动换云端识别。")}
+                <details className="api-config-details"><summary>高级设置（服务地址、模型路径与微调参数）</summary>
+                  <div className="api-config-details-body">
+                    {field("siliconflow", "ollama_base_url", "服务地址")}
+                    {field("siliconflow", "ollama_exe", "程序路径（留空自动查找）")}
+                    {field("siliconflow", "ollama_models_dir", "模型存放目录")}
+                    {select("siliconflow", "ollama_keep_alive", "用完多久后释放显存", [["0", "立即释放（最省显存）"], ["1m", "1 分钟"], ["5m", "5 分钟（推荐）"], ["15m", "15 分钟"], ["1h", "1 小时"], ["-1", "一直保留（最快）"]])}
+                    {field("siliconflow", "ollama_num_ctx", "一次能看多少内容（上下文长度）", { number: true, min: 512, max: 262144, step: 512 })}
+                    {field("siliconflow", "ollama_num_gpu", "用显卡运算的层数（-1 为全部）", { number: true, min: -1, max: 256, step: 1 })}
+                    {select("siliconflow", "ollama_kv_cache_type", "缓存压缩（进一步省显存）", [["f16", "不压缩（默认）"], ["q8_0", "压缩一半"], ["q4_0", "压缩四分之三"]])}
+                    {toggle("siliconflow", "ollama_flash_attention", "开启加速（配合缓存压缩使用）", "仅在莲心启动本机服务时生效。")}
+                    <p className="api-config-help">缓存压缩和加速属于服务级设置，只有由莲心启动的服务才会应用；如果你自己打开服务，需要在系统环境变量里设置并重启服务。上面的模式选择已经配置好了常用参数，一般无需改动这里。</p>
+                    <div className="api-config-actions"><button type="button" onClick={() => visionAction("stop")}>关闭由莲心启动的服务</button></div>
+                  </div>
+                </details>
+              </Card>
+            </> : <Card title="云端识别设置" hint="使用云端视觉模型；同一份密钥也为创作生图提供凭据。">
+              {secret("siliconflow", "api_key", "API Key")}{field("siliconflow", "base_url", "服务地址")}{field("siliconflow", "vision_model", "视觉模型")}
+            </Card>}
           </>}
           {active === "image_gen" && <>
             <Card title="图片生成服务">{toggle("image_gen", "enabled", "启用创作生图")}{select("image_gen", "provider", "生图提供商", [["agnes", "Agnes AI"], ["siliconflow", "SiliconFlow（硅基流动）"]])}</Card>

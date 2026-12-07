@@ -48,6 +48,22 @@ def _resolve_backend(cfg: dict):
         model = str(cfg.get("ollama_model") or "").strip()
         if not model:
             return None, None, None, provider, False, "未配置 Ollama 视觉模型名"
+
+        # 显存参数按配置生效：模型未驻留，或驻留实例的上下文与配置不符时，
+        # 用原生 API 的 options 重新加载（OpenAI 兼容端点无法传 num_ctx）。
+        expected_ctx, _ = ollama_local.vision_options(cfg)
+        expected_ctx = expected_ctx["num_ctx"]
+        actual_ctx = (state.get("vramActual") or {}).get("contextLength") or 0
+        if not state.get("modelLoaded") or actual_ctx != expected_ctx:
+            print(
+                f"[视觉] 按显存配置加载模型：num_ctx={expected_ctx}，"
+                f"当前驻留上下文={actual_ctx or '无'}",
+                flush=True,
+            )
+            state = ollama_local.warmup(cfg, force=bool(state.get("modelLoaded")))
+            if state.get("status") == "warmup_failed":
+                print(f"[视觉] 模型加载失败：{state.get('warmup')}", flush=True)
+
         return (
             ollama_local.endpoint(cfg), model, "ollama", provider,
             bool(cfg.get("ollama_fallback_to_api", True)), "",

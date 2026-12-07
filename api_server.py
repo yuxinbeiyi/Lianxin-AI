@@ -6266,6 +6266,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(ollama_local.stop())
                 if action == "start":
                     return self._send(ollama_local.ensure_started(cfg))
+                if action == "warmup":
+                    return self._send(ollama_local.warmup(cfg))
+                if action == "reload":
+                    return self._send(ollama_local.warmup(cfg, force=True))
+                if action == "unload":
+                    return self._send(ollama_local.unload(cfg))
                 if action == "status":
                     return self._send(ollama_local.status(cfg))
                 return self._send({"error": "unknown_vision_action"}, 400)

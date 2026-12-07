@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import tempfile
 import threading
 import time
@@ -30,7 +31,8 @@ FIELDS = {
     "qq_bridge": ("enabled", "ws_url", "qq_account", "owner_qq", "owner_name"),
     "siliconflow": ("api_key", "base_url", "vision_model", "provider", "ollama_base_url",
                     "ollama_model", "ollama_auto_start", "ollama_exe", "ollama_models_dir",
-                    "ollama_fallback_to_api"),
+                    "ollama_fallback_to_api", "ollama_num_ctx", "ollama_num_gpu",
+                    "ollama_keep_alive", "ollama_kv_cache_type", "ollama_flash_attention"),
     "image_gen": ("enabled", "provider", "agnes_api_key", "model", "siliconflow_model", "default_size", "default_quality", "num_inference_steps", "guidance_scale"),
     "video_gen": ("enabled", "model", "default_duration", "default_frame_rate"),
     "qweather": ("api_key", "api_host", "dev_id", "default_city", "auto_remind", "remind_time"),
@@ -105,18 +107,25 @@ def _validate(name: str, values: dict) -> None:
             raise ApiConfigError(f"配置字段类型错误：{name}.{field}")
     enums = {
         "deepseek": {"provider": {"deepseek", "agnes", "local"}, "api_format": {"openai", "anthropic"}},
-        "siliconflow": {"provider": {"api", "ollama"}},
+        "siliconflow": {"provider": {"api", "ollama"},
+                        "ollama_kv_cache_type": {"f16", "q8_0", "q4_0"}},
         "image_gen": {"provider": {"agnes", "siliconflow"}, "default_size": {"1024x1024", "1792x1024", "1024x1792", "4k"}, "default_quality": {"standard", "hd"}},
         "video_gen": {"default_duration": {3, 5, 10, 18}, "default_frame_rate": {16, 24, 30, 60}},
     }
     for field, choices in enums.get(name, {}).items():
         if values[field] not in choices:
             raise ApiConfigError(f"配置选项无效：{name}.{field}")
-    limits = {"deepseek": {"max_tokens": (512, 32768, True)}, "image_gen": {"num_inference_steps": (1, 100, True), "guidance_scale": (0, 30, False)}}
+    limits = {
+        "deepseek": {"max_tokens": (512, 32768, True)},
+        "siliconflow": {"ollama_num_ctx": (512, 262144, True), "ollama_num_gpu": (-1, 256, True)},
+        "image_gen": {"num_inference_steps": (1, 100, True), "guidance_scale": (0, 30, False)},
+    }
     for field, (minimum, maximum, integer) in limits.get(name, {}).items():
         value = values[field]
         if not minimum <= value <= maximum or integer and int(value) != value:
             raise ApiConfigError(f"配置数值超出范围：{name}.{field}")
+    if name == "siliconflow" and not re.fullmatch(r"-1|0|(?:[1-9][0-9]*[smh])", values["ollama_keep_alive"]):
+        raise ApiConfigError("显存驻留时间格式无效：应为 0、-1 或 5m/15m/1h")
     for field in ("base_url", "local_base_url", "ollama_base_url", "ws_url"):
         if field in FIELDS[name]:
             _url(values[field], ("ws", "wss") if field == "ws_url" else ("http", "https"))

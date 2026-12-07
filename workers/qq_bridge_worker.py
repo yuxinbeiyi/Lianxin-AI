@@ -96,6 +96,19 @@ def _extract_plain_text(msg_data) -> str:
     return str(msg_data).encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
 
 
+def _extract_face_ids(msg_data) -> list:
+    """从 OneBot 消息中提取所有 QQ 内置黄脸表情（face 段）的 id。"""
+    if not isinstance(msg_data, list):
+        return []
+    face_ids = []
+    for seg in msg_data:
+        if seg.get("type") == "face":
+            fid = seg.get("data", {}).get("id", "")
+            if fid:
+                face_ids.append(str(fid))
+    return face_ids
+
+
 def _extract_at_qqs(msg_data) -> list:
     """从 OneBot 消息中提取所有被 @ 的 QQ 号。"""
     if not isinstance(msg_data, list):
@@ -228,6 +241,52 @@ def _strip_roleplay(text: str) -> str:
     return re.sub(r'（[^）]*?）', '', text).strip()
 
 
+# ── QQ 内置黄脸表情 ───────────────────────────────────────
+# ID 来源：QQ 9.9.36 resources/app/resource/default-emojis/default_config.json
+# 与 NapCat 内置 static/assets/qface-*.js 的 QSid 一致，OneBot v11 的 face.data.id
+# 对应的就是 QQ 的 faceIndex / emojiId。
+QQ_FACE_SMILE_EYE = "178"   # 斜眼笑 /xieyanxiao（黄脸斜眼看）
+# 注意：QQ 官方把 179 命名为 /doge，但其图片是黄脸翻眼，不是柴犬狗头。
+# 真正的柴犬 doge 狗头在 277，QQ 官方名称为 /汪汪。用户确认要的是柴犬狗头，故用 277。
+QQ_FACE_DOGE = "277"        # 柴犬 doge 狗头 /汪汪（视觉即 doge 狗头）
+QQ_FACE_FACEPALM = "264"    # 捂脸 /wulian
+QQ_FACE_LABELS = {
+    QQ_FACE_SMILE_EYE: "斜眼笑",
+    QQ_FACE_DOGE: "doge狗头(柴犬)",
+    QQ_FACE_FACEPALM: "捂脸",
+}
+# 莲心现有情绪标签 → 三种内置黄脸表情。未列出的情绪回退到 doge 狗头。
+_EMOTION_TO_QQ_FACE = {
+    "开心": QQ_FACE_SMILE_EYE,
+    "得意": QQ_FACE_SMILE_EYE,
+    "开玩笑": QQ_FACE_SMILE_EYE,
+    "好奇吃惊": QQ_FACE_SMILE_EYE,
+    "伤心": QQ_FACE_FACEPALM,
+    "夸奖害羞": QQ_FACE_FACEPALM,
+    "生气不满": QQ_FACE_FACEPALM,
+    "抱歉": QQ_FACE_FACEPALM,
+}
+# 注意：默认 / 思考认真 / 调用工具 等标签不再映射 doge，避免无明确情绪时也发黄脸。
+
+QQ_FACE_MIRROR_PROBABILITY_DEFAULT = 50
+QQ_FACE_EMOTION_PROBABILITY_DEFAULT = 30
+
+
+def _clamp_probability(value, default: int) -> int:
+    """把配置值钳制为 0-100 的整数概率。"""
+    if isinstance(value, bool):
+        return default
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _qq_face_for_emotion(emotion: str | None) -> str | None:
+    """把莲心情绪标签映射为三种允许的内置黄脸表情之一；无明确映射返回 None（不追加表情）。"""
+    return _EMOTION_TO_QQ_FACE.get(emotion or "")
+
+
 _POKE_FALLBACKS = [
     "呀！被你拍到啦～(*/ω＼*)",
     "拍我一下是要引起我注意吗？",
@@ -238,22 +297,27 @@ _POKE_FALLBACKS = [
 ]
 
 
-def _build_reply_msg(text: str, msg: dict, bot_qq: str, is_first: bool = True) -> list:
+def _build_reply_msg(text: str, msg: dict, bot_qq: str, is_first: bool = True, face_id: str | None = None) -> list:
     """
     构建回复消息段列表。
     - 群聊（首段）：自动 @ 发送者
     - 群聊（后续段）：纯文本，不重复 @
     - 私聊：普通文本
+    - face_id：可选，在文本末尾追加一个 QQ 内置黄脸表情段（face）
     """
     if msg.get("message_type") == "group":
         if is_first:
-            return [
+            segments = [
                 {"type": "at", "data": {"qq": msg["user_id"]}},
                 {"type": "text", "data": {"text": f" {text}"}},
             ]
         else:
-            return [{"type": "text", "data": {"text": text}}]
-    return [{"type": "text", "data": {"text": text}}]
+            segments = [{"type": "text", "data": {"text": text}}]
+    else:
+        segments = [{"type": "text", "data": {"text": text}}]
+    if face_id:
+        segments.append({"type": "face", "data": {"id": str(face_id)}})
+    return segments
 
 
 # ── 桥接 Worker ──────────────────────────────────────────
@@ -328,11 +392,21 @@ class QQBridgeWorker(QThread):
         self._owner_name = cfg.get("owner_name", "主人") or "主人"
         self._voice_reply_enabled = cfg.get("voice_reply_enabled", True)
         self._segmented_reply_enabled = cfg.get("segmented_reply_enabled", True)
+        self._qq_face_emojis_enabled = cfg.get("qq_face_emojis_enabled", False) is True
+        self._qq_face_mirror_probability = _clamp_probability(
+            cfg.get("qq_face_mirror_probability", QQ_FACE_MIRROR_PROBABILITY_DEFAULT),
+            QQ_FACE_MIRROR_PROBABILITY_DEFAULT,
+        )
+        self._qq_face_emotion_probability = _clamp_probability(
+            cfg.get("qq_face_emotion_probability", QQ_FACE_EMOTION_PROBABILITY_DEFAULT),
+            QQ_FACE_EMOTION_PROBABILITY_DEFAULT,
+        )
         self._last_tts_notice_id = 0   # 合成失败提示：同一轮故障只发一次
 
         # ── QQ 端表情包状态 ──
         self._pending_emotion_q = None      # 待发送的表情包情绪
         self._pending_emotion_img = None    # 待发送的表情包图片路径
+        self._pending_qq_face_id = None     # 待追加的内置黄脸表情 face id
 
         # 加载 QQ 会话映射（确保映射文件存在）
         self._load_session_map()
@@ -730,12 +804,23 @@ class QQBridgeWorker(QThread):
         voice_urls = _extract_voices(msg.get("message", []))
         forward_urls = _extract_forwards(msg.get("message", []))
 
-        if not text.strip() and not image_urls and not files_info and not voice_urls and not forward_urls:
+        # 提取 QQ 内置黄脸表情（face 段），用于镜像回发
+        incoming_face_ids = _extract_face_ids(msg.get("message", []))
+
+        # 纯 face 消息仅在开关开启时才放行（用于镜像）；开关关闭时维持原有的跳过行为
+        pure_face_ok = bool(incoming_face_ids) and self._qq_face_emojis_enabled
+        if not text.strip() and not image_urls and not files_info and not voice_urls and not forward_urls and not pure_face_ok:
             # 纯非文本消息（如语音/视频等），记录类型供调试
             seg_types = [s.get("type", "?") for s in (msg.get("message", []) if isinstance(msg.get("message"), list) else [])]
             if seg_types:
                 self._log(f"[跳过] 未处理的消息段类型: {seg_types}")
             return
+
+        # 纯黄脸表情消息（无文字）：仅在开关开启时给 LLM 一个占位提示，
+        # 让它自然回应；表情本身在回复时按用户所发原样镜像。
+        if not text.strip() and incoming_face_ids and self._qq_face_emojis_enabled:
+            text = "[用户发了一个QQ表情，请自然地回应一下]"
+            self._log(f"[表情镜像] [{session_key}] 纯表情消息，face_id={incoming_face_ids[-1]}")
 
         # ── 【观察模式】指令处理（必须以【观察模式】开头） ──────
         clean_text = text.strip()
@@ -1024,7 +1109,10 @@ class QQBridgeWorker(QThread):
             self._log(f"[工具] 调用了: {', '.join(tool_calls_made)}")
 
         # ── 解析并剥离情绪标签（response 返回干净文本，情绪存于 self） ──
-        response = self._parse_qq_emotion(response, agent)
+        response = self._parse_qq_emotion(
+            response, agent,
+            mirror_face_id=(incoming_face_ids[-1] if incoming_face_ids else None),
+        )
 
         if not self._is_request_current(session_key, request_generation):
             self._log(f"[打断] [{session_key}] 丢弃已过期的旧回复")
@@ -1073,7 +1161,10 @@ class QQBridgeWorker(QThread):
                     self._log(f"[打断] [{session_key}] 打字期间收到新消息，旧回复不再发送")
                     return
 
-                reply_msg = _build_reply_msg(segments[0], msg, self._bot_qq)
+                reply_msg = _build_reply_msg(
+                    segments[0], msg, self._bot_qq,
+                    face_id=getattr(self, "_pending_qq_face_id", None),
+                )
                 self._send_msg({
                     "message_type": msg_type,
                     "user_id": msg.get("user_id"),
@@ -1925,6 +2016,7 @@ class QQBridgeWorker(QThread):
         merged_text = "\n".join(pending["fragments"])
         msg = pending["original_msg"]
         user_id = pending["user_id"]
+        incoming_face_ids = _extract_face_ids(msg.get("message", []))
 
         self._log(f"[分段] [{session_key}] 合并 {len(pending['fragments'])} 段（共 {len(merged_text)} 字）→ 处理")
 
@@ -2075,7 +2167,10 @@ class QQBridgeWorker(QThread):
             response = prefix + response
 
         # ── 解析并剥离情绪标签（合并路径） ──
-        response = self._parse_qq_emotion(response, agent)
+        response = self._parse_qq_emotion(
+            response, agent,
+            mirror_face_id=(incoming_face_ids[-1] if incoming_face_ids else None),
+        )
 
         if not self._is_request_current(session_key, request_generation):
             self._log(f"[打断] [{session_key}] 丢弃已过期的合并消息回复")
@@ -2125,7 +2220,10 @@ class QQBridgeWorker(QThread):
                     self._log(f"[打断] [{session_key}] 打字期间收到新消息，合并回复不再发送")
                     self._after_pending_flush()
                     return
-                reply_msg = _build_reply_msg(segments[0], msg, self._bot_qq)
+                reply_msg = _build_reply_msg(
+                    segments[0], msg, self._bot_qq,
+                    face_id=getattr(self, "_pending_qq_face_id", None),
+                )
                 self._send_msg({
                     "message_type": msg.get("message_type"),
                     "user_id": msg.get("user_id"),
@@ -2210,7 +2308,19 @@ class QQBridgeWorker(QThread):
         self._owner_name = cfg.get("owner_name", "主人") or "主人"
         self._voice_reply_enabled = cfg.get("voice_reply_enabled", True)
         self._segmented_reply_enabled = cfg.get("segmented_reply_enabled", True)
-        self._log("[*] 桥接参数已从配置重新加载")
+        self._qq_face_emojis_enabled = cfg.get("qq_face_emojis_enabled", False) is True
+        self._qq_face_mirror_probability = _clamp_probability(
+            cfg.get("qq_face_mirror_probability", QQ_FACE_MIRROR_PROBABILITY_DEFAULT),
+            QQ_FACE_MIRROR_PROBABILITY_DEFAULT,
+        )
+        self._qq_face_emotion_probability = _clamp_probability(
+            cfg.get("qq_face_emotion_probability", QQ_FACE_EMOTION_PROBABILITY_DEFAULT),
+            QQ_FACE_EMOTION_PROBABILITY_DEFAULT,
+        )
+        self._log(
+            f"[*] 桥接参数已从配置重新加载（QQ黄脸表情：{'开启' if self._qq_face_emojis_enabled else '关闭'}"
+            f"，镜像概率 {self._qq_face_mirror_probability}%，情绪概率 {self._qq_face_emotion_probability}%）"
+        )
 
     # ── OneBot API 调用 ─────────────────────────────────
 
@@ -2304,17 +2414,45 @@ class QQBridgeWorker(QThread):
 
     # ── QQ 表情包 ──────────────────────────────────────────
 
-    def _parse_qq_emotion(self, text: str, agent=None) -> str:
+    def _parse_qq_emotion(self, text: str, agent=None, mirror_face_id: str | None = None) -> str:
         """从 agent._last_emotion 获取情绪（文本中标签已被 agent.chat() 剥离）。
         返回原文本不变（已为干净文本）。
-        """
-        from utils.emotion_manager import pick_emotion_image
 
+        QQ 黄脸表情采用独立双门（互不嵌套）：
+        1. 镜像门：用户本轮发了黄脸 -> 按 qq_face_mirror_probability 概率回同款；命中即结束。
+        2. 情绪门：镜像未命中 -> 按 qq_face_emotion_probability 概率按情绪映射表情；
+           情绪无明确映射或概率未命中 -> 不追加 face。
+        mirror_face_id：用户本轮消息里发的 QQ 黄脸表情 id（多表情时取最后一个）。
+        """
         self._pending_emotion_q = None
         self._pending_emotion_img = None
+        self._pending_qq_face_id = None
 
         # 从 agent 读取情绪（标签已在 agent.chat() 中剥离并存储）
         emotion = getattr(agent, '_last_emotion', None) if agent else None
+
+        if getattr(self, '_qq_face_emojis_enabled', False) is True:
+            # 门 1：镜像门。用户发了黄脸才参与判定，命中后直接回同款并结束。
+            if mirror_face_id and random.random() * 100 < self._qq_face_mirror_probability:
+                face_id = str(mirror_face_id)
+                self._pending_qq_face_id = face_id
+                self._log(f"[QQ表情] mirror 命中 -> 同款 face_id={face_id}")
+                return text
+
+            # 门 2：情绪门。镜像未命中时才判定，无明确情绪映射则不追加。
+            if random.random() * 100 < self._qq_face_emotion_probability:
+                face_id = _qq_face_for_emotion(emotion)
+                if face_id:
+                    self._pending_qq_face_id = face_id
+                    label = QQ_FACE_LABELS.get(face_id, face_id)
+                    self._log(f"[QQ表情] emotion 命中 -> {label}({face_id})，情绪={emotion or '默认'}")
+                    return text
+                self._log(f"[QQ表情] emotion 命中但情绪 {emotion or '默认'} 无映射，不追加 face")
+            else:
+                self._log("[QQ表情] emotion 未命中，不追加 face")
+            return text
+
+        from utils.emotion_manager import pick_emotion_image
         if emotion:
             img = pick_emotion_image(emotion=emotion)
             if img:
@@ -2331,6 +2469,13 @@ class QQBridgeWorker(QThread):
 
     def _send_qq_emotion_image(self, msg_ctx: dict):
         """发送表情包图片到 QQ（如果有待发送的情绪图片）。"""
+        # 内置黄脸表情已随文本消息一起发出，这里只清理待发送状态。
+        if getattr(self, '_qq_face_emojis_enabled', False) is True:
+            self._pending_qq_face_id = None
+            self._pending_emotion_q = None
+            self._pending_emotion_img = None
+            return
+
         img_path = self._pending_emotion_img
         emotion = self._pending_emotion_q
         if not img_path:
@@ -2627,7 +2772,10 @@ class QQBridgeWorker(QThread):
                 if is_first:
                     self._segment_has_sent = True
 
-            reply_msg = _build_reply_msg(segment, msg_ctx, self._bot_qq, is_first=is_first)
+            reply_msg = _build_reply_msg(
+                segment, msg_ctx, self._bot_qq, is_first=is_first,
+                face_id=getattr(self, "_pending_qq_face_id", None) if is_last else None,
+            )
             ok = self._send_msg({
                 "message_type": msg_ctx.get("message_type"),
                 "user_id": msg_ctx.get("user_id"),

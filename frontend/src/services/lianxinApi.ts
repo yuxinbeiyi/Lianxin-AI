@@ -647,9 +647,24 @@ export type VisionOllamaStatus = {
   managed: boolean;
   pid?: number;
   modelPresent?: boolean;
-  models?: string[];
+  modelLoaded?: boolean;      // 配置模型是否已驻留 GPU 显存
+  loadedModels?: string[];    // /api/ps 当前驻留的模型
+  warmup?: string;            // loaded / already_loaded / load_unconfirmed / warmup_failed / unloaded
+  models?: string[];          // /api/tags 磁盘上已导入的模型
   endpoint?: string;
   stopped?: boolean;
+  vramConfig?: {              // 当前配置的显存参数（生效值）
+    num_ctx: number;
+    num_gpu: number;
+    keepAlive: string;
+    kvCacheType: string;
+    flashAttention: boolean;
+    serverEnvEffective: boolean; // KV 量化/Flash Attention 是否对当前实例生效
+  };
+  vramActual?: {              // 当前加载实例的实际参数
+    contextLength: number;
+    loadedBytes: number;
+  };
 };
 
 export const lianxinApi = {
@@ -659,7 +674,7 @@ export const lianxinApi = {
   revealApiKey: (payload: { revision: string; section: ApiConfigSection; field: string; sourceProfile?: string }) => request<{ value: string }>("/api-config/reveal", { method: "POST", body: JSON.stringify(payload) }),
   apiConfigModels: (payload: ApiConfigDraft) => request<{ models: string[] }>("/api-config/models", { method: "POST", body: JSON.stringify(payload) }),
   testApiConfig: (payload: ApiConfigDraft & { kind: "connection" | "image" | "video"; confirmed?: boolean }) => request<ApiConfigTestResult>("/api-config/test", { method: "POST", body: JSON.stringify(payload) }),
-  visionOllama: (action: "status" | "start" | "stop") => request<VisionOllamaStatus>("/vision/ollama", { method: "POST", body: JSON.stringify({ action }) }),
+  visionOllama: (action: "status" | "start" | "warmup" | "reload" | "unload" | "stop") => request<VisionOllamaStatus>("/vision/ollama", { method: "POST", body: JSON.stringify({ action }) }),
   historySessions: (query = "", date = "") => request<{ items: HistorySession[] }>(`/history/sessions?q=${encodeURIComponent(query)}&date=${encodeURIComponent(date)}`),
   historyDetail: (id: number) => request<HistoryDetail>(`/history/detail?id=${id}`),
   historyUpdate: (payload: { id: number; title?: string; togglePin?: boolean }) => request<HistorySession>("/history/update", { method: "POST", body: JSON.stringify(payload) }),

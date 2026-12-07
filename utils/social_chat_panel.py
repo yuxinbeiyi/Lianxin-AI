@@ -9,7 +9,7 @@ import config
 from utils.api_config_panel import ApiConfigConflict, ApiConfigError, _load, _lock, _write
 
 QQ_TIMING = tuple(key for key in config._QQ_TIMING_DEFAULTS if key not in ("profile_version", "segment_interval_min", "segment_interval_max"))
-QQ_BRIDGE = ("voice_reply_enabled", "segmented_reply_enabled", "poke_enabled", "poke_llm", "poke_cooldown_seconds")
+QQ_BRIDGE = ("voice_reply_enabled", "segmented_reply_enabled", "qq_face_emojis_enabled", "qq_face_mirror_probability", "qq_face_emotion_probability", "poke_enabled", "poke_llm", "poke_cooldown_seconds")
 WECHAT_TIMING = tuple(config._WECHAT_TIMING_DEFAULTS)
 WECHAT_BRIDGE = ("auto_start", "owner_id", "voice_reply_enabled", "private_scope", "group_reply_scope", "allowed_senders", "allowed_rooms")
 
@@ -53,8 +53,9 @@ def _defaults(channel, current):
     if channel == "qq":
         return {"timing": copy.deepcopy(config._QQ_TIMING_DEFAULTS), "bridge": {
             "auto_start": current["bridge"]["auto_start"], "voice_reply_enabled": True,
-            "segmented_reply_enabled": True, "poke_enabled": True, "poke_llm": True,
-            "poke_cooldown_seconds": 30}}
+            "segmented_reply_enabled": True, "qq_face_emojis_enabled": False,
+            "qq_face_mirror_probability": 50, "qq_face_emotion_probability": 30,
+            "poke_enabled": True, "poke_llm": True, "poke_cooldown_seconds": 30}}
     return {"timing": copy.deepcopy(config._WECHAT_TIMING_DEFAULTS), "bridge": {
         "auto_start": False,
         "owner_id": current["bridge"]["owner_id"], "voice_reply_enabled": False,
@@ -92,7 +93,12 @@ def _validate(channel, incoming, current):
             result["timing"][key] = _number(timing[key], key, low, high, integer)
         result["timing"]["limit_enabled"] = _bool(timing["limit_enabled"], "limit_enabled")
         for key in QQ_BRIDGE:
-            result["bridge"][key] = _number(bridge[key], key, 0, 600, True) if key == "poke_cooldown_seconds" else _bool(bridge[key], key)
+            if key == "poke_cooldown_seconds":
+                result["bridge"][key] = _number(bridge[key], key, 0, 600, True)
+            elif key in ("qq_face_mirror_probability", "qq_face_emotion_probability"):
+                result["bridge"][key] = _number(bridge[key], key, 0, 100, True)
+            else:
+                result["bridge"][key] = _bool(bridge[key], key)
         pairs = (("think_delay_min", "think_delay_max"), ("type_speed_min", "type_speed_max"), ("global_send_interval_min", "global_send_interval_max"))
     else:
         rules = {"think_delay_min": (.5, 30, False), "think_delay_max": (.5, 30, False),
