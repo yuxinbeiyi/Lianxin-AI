@@ -848,6 +848,7 @@ class WeChatBridgeRuntime:
         self._operation_lock = threading.Lock()
         self._worker = None
         self._ready = False
+        self._fast_reply_enabled = False
 
     def _on_connection_changed(self, ready: bool) -> None:
         with self._lock:
@@ -873,6 +874,7 @@ class WeChatBridgeRuntime:
                 "error": error,
                 "transport": "local",
                 "listenPort": 0,  # 兼容旧前端字段：本地直连通道不再监听端口
+                "fastReplyEnabled": self._fast_reply_enabled,
                 "stats": stats,
             }
 
@@ -884,9 +886,19 @@ class WeChatBridgeRuntime:
                 from workers.wechat_local_worker import WeChatLocalWorker
                 worker = WeChatLocalWorker()
                 worker.connection_changed.connect(self._on_connection_changed)
+                worker.set_fast_reply_enabled(self._fast_reply_enabled)
                 self._worker = worker
                 self._ready = False
             worker.start_bridge()
+        return self.status()
+
+    def set_fast_reply(self, enabled: bool) -> dict:
+        with self._operation_lock:
+            with self._lock:
+                self._fast_reply_enabled = bool(enabled)
+                worker = self._worker
+            if worker is not None:
+                worker.set_fast_reply_enabled(self._fast_reply_enabled)
         return self.status()
 
     def stop(self) -> dict:
@@ -1007,6 +1019,9 @@ class LianxinBridge:
 
     def reload_wechat(self) -> dict:
         return self._wechat_runtime.reload()
+
+    def set_wechat_fast_reply(self, enabled: bool) -> dict:
+        return self._wechat_runtime.set_fast_reply(enabled)
 
     def status(self) -> dict:
         agent = self.agent()
@@ -5387,7 +5402,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"error": "untrusted_social_chat_origin"}, 403)
         parts = urlparse(self.path).path.removeprefix("/api/social-chat/").split("/")
         allowed = {"qq": {"state", "save", "auto-start", "fast-reply", "connect", "disconnect", "retry"},
-                   "wechat": {"state", "save", "connect", "disconnect"}}
+                   "wechat": {"state", "save", "fast-reply", "connect", "disconnect"}}
         if len(parts) != 2 or parts[0] not in allowed or parts[1] not in allowed[parts[0]] or (method == "GET" and parts[1] != "state"):
             return self._send({"error": "未知聊天设置操作"}, 404)
         try:

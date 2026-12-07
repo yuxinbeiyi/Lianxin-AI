@@ -9,9 +9,9 @@ import config
 from utils.api_config_panel import ApiConfigConflict, ApiConfigError, _load, _lock, _write
 
 QQ_TIMING = tuple(key for key in config._QQ_TIMING_DEFAULTS if key not in ("profile_version", "segment_interval_min", "segment_interval_max"))
-QQ_BRIDGE = ("voice_reply_enabled", "segmented_reply_enabled", "qq_face_emojis_enabled", "qq_face_mirror_probability", "qq_face_emotion_probability", "poke_enabled", "poke_llm", "poke_cooldown_seconds")
+QQ_BRIDGE = ("voice_reply_enabled", "segmented_reply_enabled", "group_context_enabled", "qq_face_emojis_enabled", "qq_face_mirror_probability", "qq_face_emotion_probability", "poke_enabled", "poke_llm", "poke_cooldown_seconds")
 WECHAT_TIMING = tuple(config._WECHAT_TIMING_DEFAULTS)
-WECHAT_BRIDGE = ("auto_start", "owner_id", "voice_reply_enabled", "private_scope", "group_reply_scope", "allowed_senders", "allowed_rooms")
+WECHAT_BRIDGE = ("auto_start", "owner_id", "voice_reply_enabled", "segmented_reply_enabled", "group_context_enabled", "private_scope", "group_reply_scope", "allowed_senders", "allowed_rooms")
 
 
 def _settings(channel, full):
@@ -53,12 +53,13 @@ def _defaults(channel, current):
     if channel == "qq":
         return {"timing": copy.deepcopy(config._QQ_TIMING_DEFAULTS), "bridge": {
             "auto_start": current["bridge"]["auto_start"], "voice_reply_enabled": True,
-            "segmented_reply_enabled": True, "qq_face_emojis_enabled": False,
+            "segmented_reply_enabled": True, "group_context_enabled": True, "qq_face_emojis_enabled": False,
             "qq_face_mirror_probability": 50, "qq_face_emotion_probability": 30,
             "poke_enabled": True, "poke_llm": True, "poke_cooldown_seconds": 30}}
     return {"timing": copy.deepcopy(config._WECHAT_TIMING_DEFAULTS), "bridge": {
         "auto_start": False,
         "owner_id": current["bridge"]["owner_id"], "voice_reply_enabled": False,
+        "segmented_reply_enabled": True, "group_context_enabled": True,
         "private_scope": "whitelist", "group_reply_scope": "all_groups",
         "allowed_senders": [], "allowed_rooms": []}}
 
@@ -87,8 +88,10 @@ def _validate(channel, incoming, current):
         rules = {"think_delay_min": (.5, 30, False), "think_delay_max": (.5, 30, False),
                  "type_speed_min": (10, 2000, True), "type_speed_max": (10, 2000, True),
                  "min_reply_interval": (0, 30, False), "global_send_interval_min": (0, 120, False),
-                 "global_send_interval_max": (0, 120, False), "daily_limit_other": (1, 999, True),
-                 "cross_session_context_limit": (0, 50, True)}
+                 "global_send_interval_max": (0, 120, False),                  "daily_limit_other": (1, 999, True),
+                 "cross_session_context_limit": (0, 50, True),
+                 "group_context_limit": (0, 100, True),
+                 "group_context_char_limit": (20, 2000, True)}
         for key, (low, high, integer) in rules.items():
             result["timing"][key] = _number(timing[key], key, low, high, integer)
         result["timing"]["limit_enabled"] = _bool(timing["limit_enabled"], "limit_enabled")
@@ -107,14 +110,19 @@ def _validate(channel, incoming, current):
                  "segment_threshold_max": (20, 500, True), "segment_interval_min": (1, 60, False),
                  "segment_interval_max": (1, 60, False), "global_send_interval_min": (1, 120, False),
                  "global_send_interval_max": (1, 120, False), "daily_limit_owner": (5, 500, True),
-                 "daily_limit_other": (1, 999, True), "per_group_daily_limit": (5, 200, True),
-                 "cross_session_context_limit": (0, 50, True)}
+                 "daily_limit_other": (1, 999, True),                  "per_group_daily_limit": (5, 200, True),
+                 "cross_session_context_limit": (0, 50, True),
+                 "group_context_limit": (0, 100, True),
+                 "group_context_char_limit": (20, 2000, True),
+                 "segment_max_count": (1, 20, True)}
         for key, (low, high, integer) in rules.items():
             result["timing"][key] = _number(timing[key], key, low, high, integer)
         for key in ("limit_enabled", "block_links"):
             result["timing"][key] = _bool(timing[key], key)
         result["bridge"]["auto_start"] = _bool(bridge["auto_start"], "auto_start")
         result["bridge"]["voice_reply_enabled"] = _bool(bridge["voice_reply_enabled"], "voice_reply_enabled")
+        result["bridge"]["segmented_reply_enabled"] = _bool(bridge["segmented_reply_enabled"], "segmented_reply_enabled")
+        result["bridge"]["group_context_enabled"] = _bool(bridge["group_context_enabled"], "group_context_enabled")
         owner = bridge["owner_id"]
         if not isinstance(owner, str) or len(owner) > 256 or "\n" in owner or "\r" in owner:
             raise ApiConfigError("主人微信 ID 格式无效")
@@ -199,8 +207,12 @@ def request(channel, action, payload, bridge):
         return save(channel, payload, bridge)
     if action == "auto-start" and channel == "qq":
         return set_qq_auto_start(payload)
-    if action == "fast-reply" and channel == "qq":
-        return bridge.set_qq_fast_reply(_bool(payload.get("enabled"), "fast_reply"))
+    if action == "fast-reply":
+        enabled = _bool(payload.get("enabled"), "fast_reply")
+        if channel == "qq":
+            return bridge.set_qq_fast_reply(enabled)
+        if channel == "wechat":
+            return bridge.set_wechat_fast_reply(enabled)
     if action == "retry" and channel == "qq":
         bridge.stop_qq()
         return bridge.start_qq()

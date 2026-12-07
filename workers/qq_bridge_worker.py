@@ -392,6 +392,9 @@ class QQBridgeWorker(QThread):
         self._owner_name = cfg.get("owner_name", "主人") or "主人"
         self._voice_reply_enabled = cfg.get("voice_reply_enabled", True)
         self._segmented_reply_enabled = cfg.get("segmented_reply_enabled", True)
+        # 群聊旁听上下文：开关来自 bridge，条数与字数来自 timing
+        self._group_context_enabled = cfg.get("group_context_enabled", True) is not False
+        self._group_context_limit, self._group_context_char_limit = self._load_group_context_timing()
         self._qq_face_emojis_enabled = cfg.get("qq_face_emojis_enabled", False) is True
         self._qq_face_mirror_probability = _clamp_probability(
             cfg.get("qq_face_mirror_probability", QQ_FACE_MIRROR_PROBABILITY_DEFAULT),
@@ -1250,20 +1253,26 @@ class QQBridgeWorker(QThread):
 
     # ── 群聊上下文旁听 ──────────────────────────────────────
 
-    _MAX_CONTEXT_LEN = 30  # 每群最多缓存消息数
-    _MAX_MSG_LEN = 200     # 单条消息最多保存字符数
-
     def _log_group_context(self, group_id: str, name: str, text: str):
         """记录一条群聊消息到上下文缓存（仅未被回复的消息）。"""
+        # 开关关闭或条数为 0 时不记录，避免无谓占用内存
+        if not self.__dict__.get("_group_context_enabled", True):
+            return
+        limit = self.__dict__.get("_group_context_limit", 30)
+        if limit <= 0:
+            return
+        char_limit = self.__dict__.get("_group_context_char_limit", 200)
         if group_id not in self._group_context:
             self._group_context[group_id] = []
         ctx = self._group_context[group_id]
-        ctx.append({"name": name, "text": text[:self._MAX_MSG_LEN]})
-        if len(ctx) > self._MAX_CONTEXT_LEN:
-            ctx[:] = ctx[-self._MAX_CONTEXT_LEN:]
+        ctx.append({"name": name, "text": text[:char_limit]})
+        if len(ctx) > limit:
+            ctx[:] = ctx[-limit:]
 
     def _build_group_context(self, group_id: str) -> str:
         """构造近期群聊背景文本，用于注入到 AI 回复的上下文中。"""
+        if not self.__dict__.get("_group_context_enabled", True):
+            return ""
         msgs = self._group_context.get(group_id, [])
         if not msgs:
             return ""
@@ -2280,6 +2289,16 @@ class QQBridgeWorker(QThread):
         self._daily_limit_other = timing["daily_limit_other"]
         self._limit_enabled = bool(timing.get("limit_enabled", True))
 
+    def _load_group_context_timing(self) -> tuple[int, int]:
+        """读取群聊旁听上下文的条数与单条字数上限（配置驱动，0 条=关闭）。"""
+        try:
+            timing = get_qq_timing_config()
+            limit = max(0, int(timing.get("group_context_limit", 30)))
+            char_limit = max(20, int(timing.get("group_context_char_limit", 200)))
+            return limit, char_limit
+        except (TypeError, ValueError):
+            return 30, 200
+
     def set_fast_reply_enabled(self, enabled: bool):
         """Enable artificial-delay bypass for the owner's private chat only."""
         self._fast_reply_enabled = bool(enabled)
@@ -2308,6 +2327,8 @@ class QQBridgeWorker(QThread):
         self._owner_name = cfg.get("owner_name", "主人") or "主人"
         self._voice_reply_enabled = cfg.get("voice_reply_enabled", True)
         self._segmented_reply_enabled = cfg.get("segmented_reply_enabled", True)
+        self._group_context_enabled = cfg.get("group_context_enabled", True) is not False
+        self._group_context_limit, self._group_context_char_limit = self._load_group_context_timing()
         self._qq_face_emojis_enabled = cfg.get("qq_face_emojis_enabled", False) is True
         self._qq_face_mirror_probability = _clamp_probability(
             cfg.get("qq_face_mirror_probability", QQ_FACE_MIRROR_PROBABILITY_DEFAULT),

@@ -183,6 +183,8 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
+        # 极速回复：仅主人私聊生效，跳过思考延迟/拟态打字/回复间隔/全局发送间隔
+        self._fast_reply_enabled = False
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
         # AgentCore 会话缓存与持久化映射（阶段 3）
@@ -221,6 +223,10 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
                 self._outbound = {str(k): float(v) for k, v in _saved.items()}
         except Exception:
             self._outbound = {}
+
+        # 群聊旁听缓存（群ID -> [{"name", "text"}]）：记录未被 @ 的群消息，
+        # 被 @ 回复时一次性注入给模型，让莲心知道刚才群里聊过什么（对齐 QQ 端设计）。
+        self._group_context: dict[str, list[dict]] = {}
 
         # 会话历史（短期上下文）
         self._histories = defaultdict(lambda: deque(maxlen=8))
@@ -269,6 +275,14 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
         self._daily_limit_other = int(timing.get("daily_limit_other", 10))
         self._per_group_daily_limit = int(timing.get("per_group_daily_limit", 90))
         self._block_links = bool(timing.get("block_links", True))
+        # 分段发送开关（对齐 QQ 端）：关闭时整条发出，不再按行/长度切分
+        self._segmented_reply_enabled = bool(bridge.get("segmented_reply_enabled", True))
+        # 群聊旁听上下文：开关来自 bridge，条数与字数来自 timing
+        self._group_context_enabled = bridge.get("group_context_enabled", True) is not False
+        self._group_context_limit = max(0, int(timing.get("group_context_limit", 30)))
+        self._group_context_char_limit = max(20, int(timing.get("group_context_char_limit", 200)))
+        # 跨端参考聊天条数：0 表示关闭跨端上下文
+        self._cross_session_context_limit = int(timing.get("cross_session_context_limit", 6))
 
         self._owner_id = str(bridge.get("owner_id", "") or "")
         self._allowed = set(bridge.get("allowed_senders", []) or [])
@@ -286,6 +300,19 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
             self._allowed.add(self._owner_id)
 
         self._log("[微信本地] 配置已加载")
+
+    def set_fast_reply_enabled(self, enabled: bool):
+        """启用/关闭主人私聊极速回复（运行期设置，不持久化）。"""
+        self._fast_reply_enabled = bool(enabled)
+        state = "开启" if self._fast_reply_enabled else "关闭"
+        self._log(f"[微信本地] 主人私聊极速回复已{state}")
+
+    def _is_fast_owner_private(self, group: bool, is_owner: bool,
+                               conversation: str) -> bool:
+        """仅主人私聊适用极速回复。"""
+        if not self._fast_reply_enabled or group or not is_owner:
+            return False
+        return str(conversation) == str(self._owner_id)
 
     # ==================== 自己发送消息的识别 ====================
     def _is_own_message(self, conversation: str, content: str, message: dict) -> bool:
@@ -400,6 +427,38 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
         return wt.quick_send(text, target, verify=False)
 
     # ==================== 生命周期 ====================
+    @staticmethod
+    def _external_wechat_alive_running() -> bool:
+        """检测是否真的有【独立】WeChatAlive 进程在运行。
+
+        互斥名与独立版共用，但「互斥锁被占用」并不等于「外部程序在跑」——
+        莲心自身上次运行残留的句柄同样会让 CreateMutexW 返回 ERROR_ALREADY_EXISTS。
+        这里用进程清单做二次确认，只有确实存在独立的 WeChatAlive 进程才拦截，
+        避免自身残留句柄导致误报。
+        """
+        try:
+            import psutil
+        except Exception:
+            return False
+        me = os.getpid()
+        try:
+            for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+                info = proc.info
+                if info.get("pid") == me:
+                    continue
+                name = str(info.get("name") or "").lower()
+                # 独立版主程序文件名即 wechat_ai_bot.py，可执行文件名为 WeChatAlive.exe
+                if name in ("wechatalive.exe", "wechat_ai_bot.exe"):
+                    return True
+                argv = info.get("cmdline") or []
+                for arg in argv[:2]:  # 只看可执行文件名与主脚本参数，避免子串误伤
+                    base = os.path.basename(str(arg)).lower()
+                    if base in ("wechat_ai_bot.py", "wechatalive.exe", "wechat_ai_bot.exe"):
+                        return True
+        except Exception:
+            pass
+        return False
+
     def _acquire_mutex(self):
         try:
             import ctypes
@@ -407,11 +466,18 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
             fn = self._kernel32.CreateMutexW
             fn.argtypes = (ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p)
             fn.restype = ctypes.c_void_p
+            ctypes.set_last_error(0)
             handle = fn(None, False, WECHAT_MUTEX)
-            if not handle or ctypes.get_last_error() == 183:
-                if handle:
-                    self._kernel32.CloseHandle(ctypes.c_void_p(handle))
+            err = ctypes.get_last_error()
+            if not handle:
                 return None
+            if err == 183:  # ERROR_ALREADY_EXISTS
+                # 互斥锁已存在：只有确认真实独立 WeChatAlive 进程在跑才拦截；
+                # 否则视为莲心自身残留句柄，忽略并继续（保留句柄以便退出时清理）。
+                if self._external_wechat_alive_running():
+                    self._kernel32.CloseHandle(ctypes.c_void_p(handle))
+                    return None
+                self._log("[微信本地] 检测到残留互斥锁，但未发现独立 WeChatAlive 进程，已忽略并继续")
             return handle
         except Exception as exc:
             self._log(f"[微信本地] 互斥检测跳过：{exc}")
@@ -570,6 +636,33 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
         except Exception:
             pass
 
+    # ==================== 群聊旁听上下文 ====================
+
+    def _log_group_context(self, group_id: str, name: str, text: str):
+        """记录一条未被 @ 的群消息到旁听缓存。"""
+        if not self.__dict__.get("_group_context_enabled", True):
+            return
+        limit = self.__dict__.get("_group_context_limit", 30)
+        if limit <= 0:
+            return
+        char_limit = self.__dict__.get("_group_context_char_limit", 200)
+        ctx = self._group_context.setdefault(group_id, [])
+        ctx.append({"name": name, "text": text[:char_limit]})
+        if len(ctx) > limit:
+            ctx[:] = ctx[-limit:]
+
+    def _build_group_context(self, group_id: str) -> str:
+        """构造近期群聊背景文本，被 @ 回复时注入到 prompt 前。"""
+        if not self.__dict__.get("_group_context_enabled", True):
+            return ""
+        msgs = self._group_context.get(group_id, [])
+        if not msgs:
+            return ""
+        parts = ["[近期群聊背景——这些是刚才群里发生过的对话，不是本次提问]"]
+        for m in msgs:
+            parts.append(f"[{m['name']}]: {m['text']}")
+        return "\n".join(parts)
+
     # ==================== 消息处理 ====================
     def _on_message(self, message: dict, _listener):
         conversation = str(message.get("username") or "")
@@ -602,6 +695,15 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
             nick = str(self._self_info.get("nick_name") or "")
             visible = bool(nick and ("@" + nick + "\u2005") in content)
             if not visible:
+                # 未被 @ 的群消息记入旁听缓存（对齐 QQ 端），供被 @ 时注入上下文
+                speaker_wxid = _group_sender_wxid(content)
+                overheard = _strip_group_sender_prefix(content).strip()
+                if overheard:
+                    self._log_group_context(
+                        conversation,
+                        self._sender_display_name(speaker_wxid, fallback="群友") if speaker_wxid else "群友",
+                        overheard,
+                    )
                 return
             # 群聊 content 带真实 wxid 前缀（wxid_xxx:\n@莲心AI ...），
             # 必须先解析出 wxid 用于 owner 判定，再把前缀剥离后作为 prompt。
@@ -610,6 +712,11 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
             prompt = prompt.replace("@" + nick, "", 1).lstrip(" \t\u2005,:：，")
             if not prompt:
                 return
+            # 群聊上下文注入：把未 @ 期间的旁听内容一次性注入，让 AI 知道刚才群里聊了什么
+            bg = self._build_group_context(conversation)
+            if bg:
+                prompt = f"{bg}\n---\n{prompt}"
+                self._log(f"[上下文] [群:{conversation}] 注入旁听背景 ({len(self._group_context.get(conversation, []))} 条)")
             self.stats["mentions_handled"] += 1
             sender_key = group_sender_wxid or str(message.get("sender_username") or message.get("sender_id"))
             session_key = f"group:{conversation}:{sender_key}"
@@ -656,9 +763,11 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
             if time.time() - last < self._min_reply_interval:
                 return
 
-        # 思考延迟
-        delay = random.uniform(*self._think_delay)
-        if self._stop_event.wait(delay):
+        fast_reply = self._is_fast_owner_private(group, is_owner, conversation)
+
+        # 思考延迟（极速回复跳过）
+        delay = 0.0 if fast_reply else random.uniform(*self._think_delay)
+        if delay and self._stop_event.wait(delay):
             return
 
         try:
@@ -689,13 +798,13 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
             if not answer:
                 return
 
-            # 分段
-            segments = self._split_segments(answer)
+            # 分段（对齐 QQ 端开关：关闭时整条发出）
+            segments = self._split_segments(answer) if self._segmented_reply_enabled else [answer]
 
             # 拟态打字耗时：按模拟打字速度等待一小段，让回复不像机器人秒回。
             # 多段时只按「第一条消息」的长度等待 —— 真人也是先打完第一段才发，
             # 后续段落由段间间隔（segment_interval）承担拟态节奏。
-            typing_pause = self._typing_pause(segments[0] if segments else answer)
+            typing_pause = 0.0 if fast_reply else self._typing_pause(segments[0] if segments else answer)
             if typing_pause and self._stop_event.wait(typing_pause):
                 return
 
@@ -710,13 +819,13 @@ class WeChatLocalWorker(WeChatAgentMixin, QObject):
                 for idx, seg in enumerate(segments):
                     if self._stop_event.is_set():
                         return
-                    # 段与段之间插入独立的段间间隔（第一段不等待）
-                    if idx > 0:
+                    # 段与段之间插入独立的段间间隔（第一段不等待；极速回复跳过）
+                    if idx > 0 and not fast_reply:
                         seg_gap = random.uniform(*self._segment_interval)
                         if self._stop_event.wait(seg_gap):
                             return
-                    gap = random.uniform(*self._global_send_interval)
-                    if self._last_global_send:
+                    gap = 0.0 if fast_reply else random.uniform(*self._global_send_interval)
+                    if self._last_global_send and gap > 0:
                         elapsed = time.time() - self._last_global_send
                         if elapsed < gap:
                             self._stop_event.wait(gap - elapsed)

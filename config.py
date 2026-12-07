@@ -106,6 +106,8 @@ _QQ_BRIDGE_DEFAULTS = {
     "owner_name": "主人",
     "voice_reply_enabled": True,
     "segmented_reply_enabled": True,
+    # ── 群聊旁听上下文：未 @ 的群消息记入缓存，被 @ 时一次性注入 ──
+    "group_context_enabled": True,
     # ── QQ 内置黄脸表情（开启后仅用斜眼笑 / 捂脸 / doge，替代本地表情包图片）──
     "qq_face_emojis_enabled": False,
     # 独立双门：用户发黄脸时按镜像概率回同款；镜像未命中时按情绪概率附情绪表情
@@ -643,6 +645,8 @@ _QQ_TIMING_DEFAULTS = {
     "daily_limit_other": 30,
     "limit_enabled": True,
     "cross_session_context_limit": 15,
+    "group_context_limit": 30,       # 每群旁听缓存条数，0=关闭
+    "group_context_char_limit": 200,  # 单条旁听消息保存字数
 }
 
 
@@ -711,6 +715,9 @@ _WECHAT_TIMING_DEFAULTS = {
     "daily_limit_owner": 50, "daily_limit_other": 10, "limit_enabled": True,
     "per_group_daily_limit": 30, "block_links": True,
     "cross_session_context_limit": 6,
+    "group_context_limit": 30,       # 每群旁听缓存条数，0=关闭
+    "group_context_char_limit": 200,  # 单条旁听消息保存字数
+    "segment_max_count": 5,           # 一次回复最多拆成几条消息
 }
 
 
@@ -735,6 +742,8 @@ _WECHAT_BRIDGE_DEFAULTS = {
     "auto_start": False,
     "owner_id": "", "allowed_senders": [], "allowed_rooms": [],
     "voice_reply_enabled": True,
+    "segmented_reply_enabled": True,  # 对齐 QQ 端：长回复按行/长度切分发送
+    "group_context_enabled": True,    # 群聊旁听上下文开关（对齐 QQ 端）
     # 本地直连通道（阶段 1+）：私聊范围与群聊范围
     # private_scope: all=所有联系人私聊都回 / whitelist=仅 owner+白名单
     "private_scope": "whitelist",

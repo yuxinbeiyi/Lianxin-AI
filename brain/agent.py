@@ -24,6 +24,7 @@ from config import (
     supports_thinking_mode, is_thinking_param_error,
     get_core_system_policy, get_user_name, get_qq_bridge_config,
     get_qq_timing_config, get_memory_config, get_graph_config,
+    get_wechat_bridge_config, get_wechat_timing_config,
 )
 from brain.tools import TOOL_DEFINITIONS, execute_tool, set_cross_session_context
 from brain.skill_manager import get_active_tool_definitions, get_active_knowledge
@@ -1593,58 +1594,73 @@ class AgentCore:
 
     def _get_cross_session_context(self) -> str | None:
         """
-        读取另一端（桌面端↔QQ主人端）的最近聊天记录，作为上下文注入。
-        使 QQ 端的莲心知道桌面端聊了什么，反之亦然。
+        读取另一端（桌面端↔QQ↔微信）的最近聊天记录，作为上下文注入。
         仅在检测到设备切换时注入，同端连续聊天不重复注入。
+        微信端使用 wechat.timing.cross_session_context_limit 控制条数。
         """
         if not getattr(self, "_owner_scope", True):
             return None
         try:
             qq_map_path = Path(__file__).parent.parent / "memory" / "qq_session_map.json"
-            if not qq_map_path.exists():
+            wx_map_path = Path(__file__).parent.parent / "memory" / "wechat_session_map.json"
+
+            # 当前端必须先识别，否则不注入
+            current_side = self._get_current_side()
+            if current_side is None:
                 return None
 
             # 设备切换检测：只有切换了端才注入
             if not self._check_side_switch():
                 return None
 
-            data = json.loads(qq_map_path.read_text(encoding="utf-8"))
-            if not data:
+            # 读取当前端对应的 limit：0 表示关闭跨端上下文
+            if current_side == "wechat":
+                limit = get_wechat_timing_config().get("cross_session_context_limit", 6)
+            else:
+                limit = get_qq_timing_config().get("cross_session_context_limit", 6)
+            if not limit or limit <= 0:
                 return None
 
-            qq_ids = {int(v) for v in data.values()}
+            qq_data = json.loads(qq_map_path.read_text(encoding="utf-8")) if qq_map_path.exists() else {}
+            wx_data = json.loads(wx_map_path.read_text(encoding="utf-8")) if wx_map_path.exists() else {}
+            qq_ids = {int(v) for v in qq_data.values()}
+            wx_ids = {int(v) for v in wx_data.values()}
+            bridge_ids = qq_ids | wx_ids
 
-            # 判断当前会话是桌面端还是 QQ 端
-            current_is_qq = self._session_id in qq_ids
             target_id = None
             source_name = ""
 
-            if current_is_qq:
-                # QQ 端 → 找桌面端会话（最新的非 QQ session）
+            if current_side in ("qq", "wechat"):
+                # QQ / 微信端 → 找桌面端会话（最新的非桥接 session）
                 sessions = self._history_mgr.get_sessions()
                 for s in sessions:
-                    if s["id"] not in qq_ids:
+                    if s["id"] not in bridge_ids:
                         target_id = s["id"]
                         break
                 source_name = "桌面端"
                 if target_id is None:
                     return None
             else:
-                # 桌面端 → 找主人 QQ 会话
-                cfg = get_qq_bridge_config()
-                owner_qq = cfg.get("owner_qq", "")
-                if not owner_qq:
+                # 桌面端 → 优先找主人微信会话，其次主人 QQ 会话
+                wx_cfg = get_wechat_bridge_config()
+                owner_wx = str(wx_cfg.get("owner_id", "") or "")
+                owner_wx_key = f"private:{owner_wx}"
+                if owner_wx and owner_wx_key in wx_data:
+                    target_id = int(wx_data[owner_wx_key])
+                    source_name = "微信端"
+                else:
+                    cfg = get_qq_bridge_config()
+                    owner_qq = cfg.get("owner_qq", "")
+                    owner_key = f"qq_private_{owner_qq}"
+                    if owner_qq and owner_key in qq_data:
+                        target_id = int(qq_data[owner_key])
+                        source_name = "QQ端"
+                if target_id is None:
                     return None
-                owner_key = f"qq_private_{owner_qq}"
-                if owner_key not in data:
-                    return None
-                target_id = int(data[owner_key])
-                source_name = "QQ端"
 
             if target_id == self._session_id:
                 return None
 
-            limit = get_qq_timing_config().get("cross_session_context_limit", 6)
             msgs = self._history_mgr.get_messages(target_id, limit=limit)
             if not msgs:
                 return None
@@ -1677,14 +1693,26 @@ class AgentCore:
     # ── 设备切换检测 ─────────────────────────────────────────
 
     def _get_current_side(self) -> str | None:
-        """判断当前会话属于哪一端：'qq' 或 'desktop'。"""
+        """判断当前会话属于哪一端：'wechat' / 'qq' 或 'desktop'。"""
         try:
-            map_path = Path(__file__).parent.parent / "memory" / "qq_session_map.json"
-            if not map_path.exists():
-                return None
-            data = json.loads(map_path.read_text(encoding="utf-8"))
-            qq_ids = {int(v) for v in data.values()}
-            return "qq" if self._session_id in qq_ids else "desktop"
+            base = Path(__file__).parent.parent / "memory"
+            qq_map = base / "qq_session_map.json"
+            wx_map = base / "wechat_session_map.json"
+
+            wx_ids: set[int] = set()
+            if wx_map.exists():
+                wx_data = json.loads(wx_map.read_text(encoding="utf-8"))
+                wx_ids = {int(v) for v in wx_data.values()}
+            if self._session_id in wx_ids:
+                return "wechat"
+
+            if qq_map.exists():
+                qq_data = json.loads(qq_map.read_text(encoding="utf-8"))
+                qq_ids = {int(v) for v in qq_data.values()}
+                if self._session_id in qq_ids:
+                    return "qq"
+
+            return "desktop"
         except Exception:
             return None
 
