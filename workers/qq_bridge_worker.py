@@ -3677,8 +3677,22 @@ class QQBridgeWorker(QThread):
     # ── 文本分段与打字时间计算 ────────────────────────────
 
     def _split_response(self, text: str) -> list:
+        """QQ 端分段：LLM 输出中的换行即显式分段意图，严格按行拆成独立气泡。
+
+        - 多行文本：逐行发送，不再做字数合并（用户可预期的“一行一条消息”）
+        - 结构化内容（代码块 / 有序列表 /  markdown 列表 / 表格）保持整段，避免破坏格式
+        - 单行文本：沿用语义分段，超长句按句号切分
+        """
         from utils.text_segmentation import split_semantic_text
-        return split_semantic_text(text)
+        stripped = (text or "").strip()
+        if not stripped:
+            return []
+        lines = [line.strip() for line in stripped.splitlines() if line.strip()]
+        if len(lines) > 1:
+            if "```" in stripped or any(marker in stripped for marker in ("\n1.", "\n- ", "\n|", "{")):
+                return [stripped]
+            return lines
+        return split_semantic_text(stripped)
 
     def _calc_typing_time(self, text: str) -> float:
         """根据文本长度计算模拟打字耗时（秒）。"""
