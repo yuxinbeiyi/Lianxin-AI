@@ -11,12 +11,25 @@ function formatVisionDuration(seconds: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  try {
+    const payload = JSON.parse(message);
+    if (typeof payload?.error === "string") return payload.error;
+  } catch { /* 非 JSON 响应，直接显示原文 */ }
+  if (/Failed to fetch|NetworkError|ECONNREFUSED/i.test(message)) {
+    return "连不上莲心后端，请确认后端已启动后再操作";
+  }
+  return message || "操作失败，请重试";
+}
+
 export function VisionPanel() {
   const [state, setState] = useState<VisionState | null>(null);
   const [events, setEvents] = useState<VisionEvent[]>([]);
   const [enrollName, setEnrollName] = useState("");
   const [cooldownDraft, setCooldownDraft] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState("");
   const [feedKey, setFeedKey] = useState(0);
   const [trackingFeedKey, setTrackingFeedKey] = useState(0);
   const cursor = useRef(0);
@@ -63,49 +76,54 @@ export function VisionPanel() {
     void lianxinApi.visionStop().catch(() => undefined);
   }, []);
 
-  const applyState = (task: Promise<VisionState>) => {
+  const applyState = (label: string, task: Promise<VisionState>) => {
     setNotice("");
-    void task.then(setState).catch((error) => setNotice(String(error)));
+    setBusy(label);
+    void task
+      .then((next) => { setState(next); setBusy(""); })
+      .catch((error) => { setBusy(""); setNotice(errorMessage(error)); });
   };
   const applyTracking = (mode: "esp32" | "simulate" | "off") => {
-    setNotice("");
-    void lianxinApi
-      .visionTracking(mode)
-      .then(setState)
-      .catch((error) => setNotice(String(error)));
+    applyState(mode === "off" ? "正在关闭肩载追踪…" : "正在启动肩载追踪…", lianxinApi.visionTracking(mode));
   };
-  // 用户点“停止追踪”时按“关掉摄像头”理解：先停肩载追踪，再停视觉理解摄像头。
+  // 用户点“停止追踪”时按“关掉摄像头”理解：先停肩载追踪，再停环境感知摄像头。
   // 这两个 API 只作用于 Python 侧 OpenCV 摄像头，不会影响 Live2D WebView 的摄像头。
   const stopCamera = () => {
     setNotice("");
+    setBusy("正在关闭摄像头与追踪…");
     void lianxinApi
       .visionTracking("off")
       .catch(() => undefined)
       .then(() => lianxinApi.visionStop())
-      .then(setState)
-      .catch((error) => setNotice(String(error)));
+      .then((next) => { setState(next); setBusy(""); })
+      .catch((error) => { setBusy(""); setNotice(errorMessage(error)); });
   };
   const running = Boolean(state?.running);
   const loading = Boolean(state?.loading);
   const tracking = state?.tracking;
   const cooldown = cooldownDraft ?? state?.cooldown ?? 7;
-  const statusPhase = state?.phase === "error" ? state?.error : loading ? "正在加载视觉模型…" : "摄像头尚未启动";
+  const statusPhase = state?.phase === "error" ? state?.error : loading ? "正在加载感知模型…" : "摄像头尚未启动";
 
   return (
     <div className="vision-panel">
       <div className="panel-heading">
         <div>
           <span className="eyebrow">能力与感知</span>
-          <h2>视觉理解</h2>
-          <p className="muted-copy">人脸、手势与陪伴检测都在后台运行；关闭面板会自动停止摄像头与肩载追踪。</p>
+          <h2>环境感知</h2>
+          <p className="muted-copy">莲心会在后台持续观察人脸、手势与陪伴状态；关闭面板会自动停止摄像头与肩载追踪。</p>
         </div>
+        {(busy || notice) && (
+          <div className={`vision-feedback ${busy ? "is-busy" : ""}`} role="status">
+            {busy || notice}
+          </div>
+        )}
       </div>
       <div className="vision-layout">
         <div className="vision-log-column">
           <h3>实时事件</h3>
           <div className="vision-log">
             {events.length === 0 ? (
-              <span className="muted-copy">视觉事件会显示在这里，例如：用户进入、离开、手势识别、陌生人提醒。</span>
+              <span className="muted-copy">感知事件会显示在这里，例如：用户进入、离开、手势识别、陌生人提醒。</span>
             ) : (
               events.map((event) => (
                 <div className="vision-log-row" key={event.id}>
@@ -173,7 +191,7 @@ export function VisionPanel() {
                   </div>
                   <button
                     className={`toggle ${enabled ? "is-on" : ""}`}
-                    onClick={() => applyState(lianxinApi.visionFeature(name, !enabled))}
+                    onClick={() => applyState(`${enabled ? "正在关闭" : "正在开启"}${label}…`, lianxinApi.visionFeature(name, !enabled))}
                     aria-label={`切换${label}`}
                   >
                     <span />
@@ -185,7 +203,7 @@ export function VisionPanel() {
               人脸推理设备
               <select
                 value={state?.device || "CPU"}
-                onChange={(event) => applyState(lianxinApi.visionDevice(event.target.value))}
+                onChange={(event) => applyState("正在切换人脸推理设备…", lianxinApi.visionDevice(event.target.value))}
               >
                 <option value="CPU">CPU</option>
                 <option value="GPU">GPU</option>
@@ -202,7 +220,7 @@ export function VisionPanel() {
                   onChange={(event) => setCooldownDraft(Number(event.target.value))}
                   onPointerUp={() => {
                     if (cooldownDraft !== null) {
-                      applyState(lianxinApi.visionCooldown(cooldownDraft));
+                      applyState("正在保存手势冷却…", lianxinApi.visionCooldown(cooldownDraft));
                       setCooldownDraft(null);
                     }
                   }}
@@ -211,13 +229,26 @@ export function VisionPanel() {
               </span>
             </label>
           </div>
-          <div className="vision-actions">
-            <button className="secondary-button" disabled={running || loading} onClick={() => applyState(lianxinApi.visionStart())}>
-              {loading ? "加载中…" : "启动"}
-            </button>
-            <button className="secondary-button" disabled={!running && !loading} onClick={() => applyState(lianxinApi.visionStop())}>
-              停止
-            </button>
+          <div className="vision-camera-control">
+            <div className="vision-camera-head">
+              <strong>摄像头</strong>
+              <span className={`vision-camera-state ${running ? "is-on" : ""}`}>
+                {loading ? "启动中…" : running ? "已开启" : "已关闭"}
+              </span>
+            </div>
+            <p className="muted-copy">
+              {running
+                ? "摄像头正在采集画面，莲心会按上面的开关进行识别。"
+                : "点「开启摄像头」开始采集；不使用时点「关闭摄像头」立即释放。"}
+            </p>
+            <div className="vision-actions">
+              <button className="secondary-button" disabled={running || loading || Boolean(busy)} onClick={() => applyState("正在开启摄像头并加载感知模型…", lianxinApi.visionStart())}>
+                {loading ? "加载中…" : "开启摄像头"}
+              </button>
+              <button className="secondary-button" disabled={(!running && !loading) || Boolean(busy)} onClick={() => applyState("正在关闭摄像头…", lianxinApi.visionStop())}>
+                关闭摄像头
+              </button>
+            </div>
           </div>
           <div className="vision-enroll">
             <input
@@ -238,7 +269,7 @@ export function VisionPanel() {
                     setEnrollName("");
                     setNotice(`开始录入：${name}（请正对摄像头保持 15 帧）`);
                   })
-                  .catch((error) => setNotice(String(error)));
+                  .catch((error) => { setNotice(errorMessage(error)); });
               }}
             >
               录入本人
@@ -262,7 +293,7 @@ export function VisionPanel() {
               <button
                 className="secondary-button"
                 disabled={!tracking?.active && !running && !loading}
-                title="停止肩载追踪，并关闭视觉理解摄像头"
+                title="停止肩载追踪，并关闭环境感知摄像头"
                 onClick={stopCamera}
               >
                 停止追踪并关闭摄像头
@@ -325,8 +356,8 @@ export function VisionWindow() {
         }}
         onDoubleClick={toggleMaximize}
       >
-        <span className="vision-titlebar-title">视觉理解</span>
-        <span className="vision-titlebar-hint">莲心 · 视觉感知</span>
+        <span className="vision-titlebar-title">环境感知</span>
+        <span className="vision-titlebar-hint">莲心 · 环境感知</span>
         <div className="vision-titlebar-actions">
           <button type="button" title="最小化" onMouseDown={(event) => event.stopPropagation()} onClick={minimize}>
             <Minimize2 size={15} />

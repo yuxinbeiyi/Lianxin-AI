@@ -9,7 +9,7 @@ export const managementGroups = [
   },
   {
     label: "能力与感知",
-    items: ["能力中枢", "视觉理解", "语音转录"],
+    items: ["能力中枢", "环境感知", "语音转录"],
   },
   {
     label: "系统与连接",

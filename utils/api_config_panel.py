@@ -393,7 +393,7 @@ def _image(sections: dict) -> dict:
     selected = sections["siliconflow"] if is_sf else sections["agnes"]
     key = selected["api_key"] if is_sf else image["agnes_api_key"] or selected["api_key"]
     if not key:
-        raise ApiConfigError("请填写视觉理解的 SiliconFlow Key，或 Agnes 生图专用/聊天 Key")
+        raise ApiConfigError("请填写环境感知的 SiliconFlow Key，或 Agnes 生图专用/聊天 Key")
     body = {"model": image["siliconflow_model"] if is_sf else image["model"], "prompt": "一只可爱的卡通小猫，坐在窗台上看月亮"}
     if is_sf:
         sizes = {"1792x1024": "1024x768", "1024x1792": "768x1024", "4k": "1024x1024"}

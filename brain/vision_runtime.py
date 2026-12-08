@@ -79,6 +79,10 @@ class VisionRuntime:
         self._phase = "idle"  # idle | loading | running | error
         self._error = ""
         self._status = {}
+        # 每一轮启动/停止递增，旧轮次的迟到回调会被丢弃，避免旧 worker 把
+        # 新会话的状态改回 running，或把已取消的启动误报成成功。
+        self._generation = 0
+        self._load_started_at = 0.0
         self._frame = None
         self._jpeg = b""
         self._frame_at = 0.0
@@ -99,6 +103,13 @@ class VisionRuntime:
 
     def state(self) -> dict:
         with self._lock:
+            # 加载超时兜底：模型首次初始化可能很慢，但不能让界面永久停在
+            # loading —— 那会让「启动」按钮一直禁用，看起来像按了没反应。
+            if self._phase == "loading" and self._load_started_at and time.time() - self._load_started_at > 120:
+                self._phase = "error"
+                self._error = "环境感知加载超过 2 分钟，请关闭后重试"
+                self._worker = None
+                self._thread = None
             settings = {
                 "features": dict(self._settings["features"]),
                 "device": self._settings["device"],
@@ -108,6 +119,13 @@ class VisionRuntime:
             phase = self._phase
             error = self._error
             frame_at = self._frame_at
+            # 未运行时，功能状态由设置推导，让开关操作立即在界面上可见；
+            # 运行后仍以 worker 实际状态为准。
+            def feature_state(name: str):
+                enabled = settings["features"][name]
+                if phase == "running":
+                    return status.get(name) or ("运行中" if enabled else "未启用")
+                return "已开启（待启动摄像头）" if enabled else "未启用"
             tracking = {
                 "active": self._tracking_active,
                 "simulated": self._tracking_simulated,
@@ -124,11 +142,11 @@ class VisionRuntime:
             "camera": status.get("camera", ""),
             "fps": status.get("fps", 0.0),
             "provider": status.get("provider", ""),
-            "face": status.get("face", "未启用"),
+            "face": feature_state("face"),
             "faceCount": status.get("face_count", 0),
-            "gesture": status.get("gesture", "未启用"),
+            "gesture": feature_state("gesture"),
             "gestureConfidence": status.get("gesture_confidence", 0.0),
-            "companion": status.get("companion", "未启用"),
+            "companion": feature_state("companion"),
             "videoDuration": int(status.get("video_duration", 0) or 0),
             "todayPresence": int(status.get("today_presence", 0) or 0),
             "frameAt": frame_at,
@@ -158,19 +176,33 @@ class VisionRuntime:
         with self._lock:
             if self._phase in ("loading", "running"):
                 return self.state()
+            self._generation += 1
             self._phase = "loading"
             self._error = ""
             self._status = {}
             self._stop_requested = False
+            self._load_started_at = time.time()
         threading.Thread(target=self._load_and_run, name="vision-loader", daemon=True).start()
         return self.state()
 
     def stop(self) -> dict:
         with self._lock:
+            self._generation += 1          # 丢弃进行中的加载回调
             self._stop_requested = True
+            self._phase = "idle"           # 立即反馈，不等 worker 线程退出
+            self._error = ""
+            self._status = {}
+            self._frame = None
+            self._jpeg = b""
+            self._frame_at = 0.0
             worker = self._worker
+            self._worker = None
+            self._thread = None
         if worker is not None:
-            worker.stop()
+            try:
+                worker.stop()
+            except Exception as exc:
+                print(f"[视觉运行时] 停止 worker 失败: {exc}", flush=True)
         return self.state()
 
     def set_feature(self, name: str, enabled: bool) -> dict:
@@ -363,6 +395,8 @@ class VisionRuntime:
         _save_vision_settings(self._settings)
 
     def _load_and_run(self) -> None:
+        with self._lock:
+            generation = self._generation
         try:
             if str(VISIONLAB_ROOT) not in sys.path:
                 sys.path.insert(0, str(VISIONLAB_ROOT))
@@ -370,6 +404,15 @@ class VisionRuntime:
             from PyQt5.QtCore import Qt
 
             worker = VisionWorker()
+            # 把 generation 绑进回调：本轮已被 stop() 取消时，所有迟到信号
+            # 都直接丢弃，避免摄像头已关却显示 running 或错误提示乱跳。
+            from functools import partial
+            on_frame = partial(self._on_frame, generation=generation)
+            on_status = partial(self._on_status, generation=generation)
+            on_event = partial(self._on_event, generation=generation)
+            on_started = partial(self._on_started, generation=generation)
+            on_stopped = partial(self._on_stopped, generation=generation)
+
             with self._lock:
                 settings = {
                     "features": dict(self._settings["features"]),
@@ -382,17 +425,15 @@ class VisionRuntime:
             worker.set_gesture_cooldown(settings["cooldown"])
             # api_server 没有运行 Qt 事件循环，排队的跨线程信号会丢失，
             # 这里显式直连，让帧/状态/事件在采集线程里同步回调。
-            worker.frame_ready.connect(self._on_frame, Qt.DirectConnection)
-            worker.status_ready.connect(self._on_status, Qt.DirectConnection)
-            worker.event_ready.connect(self._on_event, Qt.DirectConnection)
-            worker.started.connect(self._on_started, Qt.DirectConnection)
-            worker.stopped.connect(self._on_stopped, Qt.DirectConnection)
+            worker.frame_ready.connect(on_frame, Qt.DirectConnection)
+            worker.status_ready.connect(on_status, Qt.DirectConnection)
+            worker.event_ready.connect(on_event, Qt.DirectConnection)
+            worker.started.connect(on_started, Qt.DirectConnection)
+            worker.stopped.connect(on_stopped, Qt.DirectConnection)
             thread = threading.Thread(target=worker.run, name="vision-loop", daemon=True)
             with self._lock:
-                if self._stop_requested:
-                    self._phase = "idle"
-                    self._worker = None
-                    self._thread = None
+                if self._stop_requested or generation != self._generation:
+                    worker.stop()
                     return
                 self._worker = worker
                 self._thread = thread
@@ -401,11 +442,15 @@ class VisionRuntime:
             message = f"{exc}\n{traceback.format_exc()}"
             print(f"[视觉运行时] 加载 VisionWorker 失败: {message}", flush=True)
             with self._lock:
+                if generation != self._generation:
+                    return
                 self._phase = "error"
                 self._error = f"视觉模块加载失败：{exc}"
             self._append_log(self._error)
 
-    def _on_frame(self, frame) -> None:
+    def _on_frame(self, frame, generation=None) -> None:
+        if generation is not None and generation != self._generation:
+            return
         try:
             frame = frame.copy()
             ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), _JPEG_QUALITY])
@@ -417,22 +462,28 @@ class VisionRuntime:
         except Exception as exc:
             print(f"[视觉运行时] 帧缓存失败: {exc}", flush=True)
 
-    def _on_status(self, status) -> None:
+    def _on_status(self, status, generation=None) -> None:
+        if generation is not None and generation != self._generation:
+            return
         with self._lock:
             self._status = dict(status or {})
 
-    def _on_started(self, success, message) -> None:
+    def _on_started(self, success, message, generation=None) -> None:
+        if generation is not None and generation != self._generation:
+            return
         with self._lock:
             if success:
                 self._phase = "running"
                 self._error = ""
             else:
                 self._phase = "error"
-                self._error = str(message or "视觉感知启动失败")
+                self._error = str(message or "环境感知启动失败")
         if not success:
             self._append_log(self._error)
 
-    def _on_stopped(self) -> None:
+    def _on_stopped(self, generation=None) -> None:
+        if generation is not None and generation != self._generation:
+            return
         with self._lock:
             if self._phase != "error":
                 self._phase = "idle"
@@ -443,7 +494,9 @@ class VisionRuntime:
             self._jpeg = b""
             self._frame_at = 0.0
 
-    def _on_event(self, event) -> None:
+    def _on_event(self, event, generation=None) -> None:
+        if generation is not None and generation != self._generation:
+            return
         event = str(event or "").strip()
         if not event:
             return

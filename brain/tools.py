@@ -4544,7 +4544,7 @@ def generate_image(prompt: str, size: str = None, quality: str = None) -> str:
             sf_cfg = get_siliconflow_config()
             api_key = sf_cfg.get("api_key", "").strip()
             if not api_key:
-                return "图片生成失败：未配置 SiliconFlow API Key。请在“视觉理解”选项卡中填写。"
+                return "图片生成失败：未配置 SiliconFlow API Key。请在“环境感知”选项卡中填写。"
             base_url = sf_cfg.get("base_url", "https://api.siliconflow.cn/v1").rstrip("/")
             model = ig_cfg.get("siliconflow_model", "Kwai-Kolors/Kolors")
             # Kolors 当前接口使用 image_size；将旧 Agnes 尺寸选项映射到常用尺寸。

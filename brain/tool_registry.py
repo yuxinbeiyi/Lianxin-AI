@@ -32,7 +32,7 @@ CATEGORIES = {
         "web_search", "fetch_webpage", "fetch_webpage_via_api",
         "fetch_webpage_browser", "fetch_webpage_stealth",
     ],
-    "👁️ 视觉理解": [
+    "👁️ 环境感知": [
         "describe_image", "capture_from_camera", "capture_desktop",
     ],
     "🧠 记忆知识": [

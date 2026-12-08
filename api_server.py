@@ -3818,7 +3818,7 @@ class LianxinBridge:
             {"id": "time-capsule", "label": "时间胶囊", "available": True},
             {"id": "data-tide", "label": "数据潮汐", "available": True},
             {"id": "capability", "label": "能力中枢", "available": True},
-            {"id": "vision", "label": "视觉理解", "available": True},
+            {"id": "vision", "label": "环境感知", "available": True},
             {"id": "voice-stt", "label": "语音转录", "available": True},
             {"id": "voice", "label": "语音聊天", "available": True, "state": self.voice_state()},
             {"id": "sound", "label": "声音设置", "available": True},

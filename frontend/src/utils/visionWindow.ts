@@ -4,7 +4,7 @@ function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-/** 在独立系统窗口里打开视觉理解；非 Tauri 环境返回 false，调用方回退到内嵌面板。 */
+/** 在独立系统窗口里打开环境感知；非 Tauri 环境返回 false，调用方回退到内嵌面板。 */
 export async function openVisionWindow(): Promise<boolean> {
   if (!inTauri()) return false;
   try {
@@ -17,7 +17,7 @@ export async function openVisionWindow(): Promise<boolean> {
     }
     const opened = new WebviewWindow("vision", {
       url: "index.html#vision",
-      title: "莲心 · 视觉理解",
+      title: "莲心 · 环境感知",
       width: 1180,
       height: 780,
       minWidth: 1000,
@@ -38,7 +38,7 @@ export async function openVisionWindow(): Promise<boolean> {
       });
     });
   } catch (error) {
-    console.warn("无法打开视觉理解窗口，回退到内嵌面板", error);
+    console.warn("无法打开环境感知窗口，回退到内嵌面板", error);
     return false;
   }
 }

@@ -6,7 +6,7 @@ import "../styles/api-config.css";
 const groups = [
   { id: "chat", label: "聊天 API", hint: "提供商、连接参数与配置档案" },
   { id: "qq_bridge", label: "NapCat QQ", hint: "QQ 桥接与主人信息" },
-  { id: "siliconflow", label: "视觉理解", hint: "云端 API 或本地 Ollama 多模态切换" },
+  { id: "siliconflow", label: "环境感知", hint: "云端 API 或本地 Ollama 多模态切换" },
   { id: "image_gen", label: "创作生图", hint: "图片生成与共享凭据" },
   { id: "video_gen", label: "创作视频", hint: "视频生成与帧数设置" },
   { id: "qweather", label: "和风天气", hint: "天气服务与主动提醒" },
@@ -246,7 +246,7 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
           {active === "qq_bridge" && <Card title="NapCat QQ 桥接" hint="先在 NapCat 中启用 OneBot WebSocket。独立 QQ 设置页的语音、分段、时序与令牌不会被此处覆盖。">{field("qq_bridge", "qq_account", "机器人 QQ 号")}{field("qq_bridge", "ws_url", "WebSocket 地址")}{field("qq_bridge", "owner_qq", "主人 QQ 号")}{field("qq_bridge", "owner_name", "主人的称呼")}{toggle("qq_bridge", "enabled", "程序启动时自动连接 QQ", "保存后更新桥接参数；不会因测试而自动连接。")}</Card>}
           {active === "siliconflow" && <>
             <Card title="让莲心看懂画面" hint="选云端需要联网并消耗额度；选本地不用联网，但需要显卡和一次性的模型准备。">
-              <div className="vision-mode-picker" role="group" aria-label="视觉理解方式">
+              <div className="vision-mode-picker" role="group" aria-label="环境感知方式">
                 <button type="button" className={visionProvider === "api" ? "is-active" : ""} aria-pressed={visionProvider === "api"} onClick={() => patch("siliconflow", "provider", "api")}>
                   <strong>云端识别</strong><small>设置简单，识别能力强，需要联网和 API Key</small>
                 </button>
@@ -322,7 +322,7 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
           </>}
           {active === "image_gen" && <>
             <Card title="图片生成服务">{toggle("image_gen", "enabled", "启用创作生图")}{select("image_gen", "provider", "生图提供商", [["agnes", "Agnes AI"], ["siliconflow", "SiliconFlow（硅基流动）"]])}</Card>
-            {draft.sections.image_gen.provider === "agnes" ? <Card title="Agnes 图片生成" hint="专用密钥留空时使用聊天 Agnes Key；清除专用密钥可恢复共享。">{secret("image_gen", "agnes_api_key", "生图专用 API Key")}{field("image_gen", "model", "生图模型")}</Card> : <Card title="SiliconFlow 图片生成" hint="共用「视觉理解」中的 API Key / Base URL。横竖图尺寸沿用旧版映射，4K 会映射为 1024×1024。">{field("image_gen", "siliconflow_model", "生图模型")}{field("image_gen", "num_inference_steps", "推理步数", { number: true, min: 1, max: 100, step: 1 })}{field("image_gen", "guidance_scale", "引导系数", { number: true, min: 0, max: 30, step: 0.5 })}</Card>}
+            {draft.sections.image_gen.provider === "agnes" ? <Card title="Agnes 图片生成" hint="专用密钥留空时使用聊天 Agnes Key；清除专用密钥可恢复共享。">{secret("image_gen", "agnes_api_key", "生图专用 API Key")}{field("image_gen", "model", "生图模型")}</Card> : <Card title="SiliconFlow 图片生成" hint="共用「环境感知」中的 API Key / Base URL。横竖图尺寸沿用旧版映射，4K 会映射为 1024×1024。">{field("image_gen", "siliconflow_model", "生图模型")}{field("image_gen", "num_inference_steps", "推理步数", { number: true, min: 1, max: 100, step: 1 })}{field("image_gen", "guidance_scale", "引导系数", { number: true, min: 0, max: 30, step: 0.5 })}</Card>}
             <Card title="图片默认参数" hint="质量选项保留；当前 Agnes 接口按原有生产链路不发送 quality。">{select("image_gen", "default_size", "图片尺寸", [["1024x1024", "1024 × 1024（方图）"], ["1792x1024", "1792 × 1024（横图）"], ["1024x1792", "1024 × 1792（竖图）"], ["4k", "4K"]])}{select("image_gen", "default_quality", "默认质量", [["standard", "标准 standard"], ["hd", "高清 hd"]])}</Card><Card title="图片生成测试" hint="使用当前草稿和固定示例提示词，不上传聊天内容。生成可能计费，结果保存到本机。"><div className="api-config-actions"><button type="button" onClick={() => test("image")}>生成测试图片（可能计费）</button></div></Card>
           </>}
           {active === "video_gen" && <><Card title="Agnes 视频生成" hint="共用聊天页的 Agnes API Key；此处不新增另一份密钥。测试最多等待 5 分钟，超时任务可能仍在供应商端运行。">{toggle("video_gen", "enabled", "启用创作视频")}{field("video_gen", "model", "视频模型")}{select("video_gen", "default_duration", "视频时长（秒）", [3, 5, 10, 18])}{select("video_gen", "default_frame_rate", "帧率 fps", [16, 24, 30, 60])}<p className="api-config-help">实际请求帧数：{Math.floor((Math.min(Number(draft.sections.video_gen.default_duration) * Number(draft.sections.video_gen.default_frame_rate), 441) - 1) / 8) * 8 + 1}（8n+1，最多 441 帧）</p></Card><Card title="视频生成测试" hint="显式创建供应商任务，可能计费。结果自动保存到本机；超时后请先检查供应商控制台，避免重复付费。"><div className="api-config-actions"><button type="button" onClick={() => test("video")}>生成测试视频（可能计费）</button></div></Card></>}
