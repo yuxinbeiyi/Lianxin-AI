@@ -63,6 +63,10 @@ _DEFAULT_SETTINGS = {
     "background_opacity": 0.22,
     "background_fit_mode": "cover",
     "chat_background_opacity": 0.75,
+    # 四周栏不透明度（数值越大越不透明；默认对齐改造前硬编码观感）
+    "side_opacity": 0.78,
+    "rail_opacity": 0.72,
+    "bar_opacity": 0.76,
     "tray_enabled": True,
     "close_behavior": "ask",          # ask / tray / quit
     "minimize_to_tray": False,
@@ -504,6 +508,45 @@ class SettingsManager:
     def chat_background_opacity(self, val: float):
         self._settings["chat_background_opacity"] = max(0.0, min(1.0, float(val)))
         self.save()
+
+    # ========== 四周栏不透明度 ==========
+    def _chrome_opacity(self, key: str, default: float) -> float:
+        try:
+            return max(0.0, min(1.0, float(self._settings.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+
+    def _set_chrome_opacity(self, key: str, val: float, default: float):
+        try:
+            value = max(0.0, min(1.0, float(val)))
+        except (TypeError, ValueError):
+            value = default
+        self._settings[key] = value
+        self.save()
+
+    @property
+    def side_opacity(self) -> float:
+        return self._chrome_opacity("side_opacity", 0.78)
+
+    @side_opacity.setter
+    def side_opacity(self, val: float):
+        self._set_chrome_opacity("side_opacity", val, 0.78)
+
+    @property
+    def rail_opacity(self) -> float:
+        return self._chrome_opacity("rail_opacity", 0.72)
+
+    @rail_opacity.setter
+    def rail_opacity(self, val: float):
+        self._set_chrome_opacity("rail_opacity", val, 0.72)
+
+    @property
+    def bar_opacity(self) -> float:
+        return self._chrome_opacity("bar_opacity", 0.76)
+
+    @bar_opacity.setter
+    def bar_opacity(self, val: float):
+        self._set_chrome_opacity("bar_opacity", val, 0.76)
 
     # ========== 窗口、托盘与动效 ==========
     @property

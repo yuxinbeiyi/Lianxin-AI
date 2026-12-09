@@ -17,4 +17,9 @@
   --lx-info: #83baff;
   --lx-warning: #eac477;
   --lx-persona: #b9a3ed;
+  /* 四周栏不透明度兜底值（App.tsx 会按用户设置覆盖） */
+  --lx-chat-mask: .75;
+  --lx-side-alpha: .78;
+  --lx-rail-alpha: .72;
+  --lx-bar-alpha: .76;
 }

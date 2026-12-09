@@ -1636,7 +1636,15 @@ function ChatWorkspace({
   );
 }
 
-function AvatarInteractionCard({ avatar }: { avatar?: AvatarState }) {
+function AvatarInteractionCard({
+  avatar,
+  axisOpen,
+  onToggleAxis,
+}: {
+  avatar?: AvatarState;
+  axisOpen: boolean;
+  onToggleAxis: () => void;
+}) {
   return (
     <section className="rail-card avatar-interaction-card">
       <div className="rail-card-title">
@@ -1644,9 +1652,31 @@ function AvatarInteractionCard({ avatar }: { avatar?: AvatarState }) {
           <Sparkles size={15} />
           莲心角色区
         </span>
-        <span className="avatar-hint">角色立绘</span>
+        <button
+          className={`avatar-axis-toggle ${axisOpen ? "is-open" : ""}`}
+          type="button"
+          onClick={onToggleAxis}
+          aria-expanded={axisOpen}
+          title={axisOpen ? "收起五轴状态" : "查看五轴状态"}
+        >
+          {axisOpen ? "收起状态" : "五轴状态"}
+          <ChevronDown size={13} />
+        </button>
       </div>
-      <div className="character-stage">
+      <div
+        className="character-stage"
+        role="button"
+        tabIndex={0}
+        aria-expanded={axisOpen}
+        aria-label={axisOpen ? "收起五轴状态" : "展开五轴状态"}
+        onClick={onToggleAxis}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onToggleAxis();
+          }
+        }}
+      >
         <img
           src={avatar?.characterDataUrl || "/lianxin-avatar.png"}
           alt="莲心角色立绘"
@@ -1785,11 +1815,24 @@ function CompanionRail({
   axis: FiveAxisState;
   avatar?: AvatarState;
 }) {
+  const [axisOpen, setAxisOpen] = useState(false);
+  const toggleAxis = () => setAxisOpen((open) => !open);
   return (
     <aside className="companion-rail">
-      <AvatarInteractionCard avatar={avatar} />
+      <AvatarInteractionCard
+        avatar={avatar}
+        axisOpen={axisOpen}
+        onToggleAxis={toggleAxis}
+      />
+      <div
+        className={`axis-drawer ${axisOpen ? "is-open" : ""}`}
+        aria-hidden={!axisOpen}
+      >
+        <div className="axis-drawer-inner">
+          <FiveAxisCard state={axis} />
+        </div>
+      </div>
       <NowPlayingCard music={music} onControl={onControl} />
-      <FiveAxisCard state={axis} />
     </aside>
   );
 }
@@ -2169,8 +2212,13 @@ export function App() {
   const [background, setBackground] = useState<BackgroundState>({
     enabled: true,
     opacity: 0.22,
+    chatOpacity: 0.75,
+    sideOpacity: 0.78,
+    railOpacity: 0.72,
+    barOpacity: 0.76,
     fitMode: "cover",
     fingerprint: "",
+    dataUrl: "",
   });
   const [avatar, setAvatar] = useState<AvatarState>({
     enabled: true,
@@ -2585,11 +2633,12 @@ export function App() {
     }
   }, [runtimeTask]);
   useEffect(() => {
-    document.documentElement.style.setProperty(
-      "--lx-chat-mask",
-      String(background.chatOpacity ?? 0.75),
-    );
-  }, [background.chatOpacity]);
+    const root = document.documentElement.style;
+    root.setProperty("--lx-chat-mask", String(background.chatOpacity ?? 0.75));
+    root.setProperty("--lx-side-alpha", String(background.sideOpacity ?? 0.78));
+    root.setProperty("--lx-rail-alpha", String(background.railOpacity ?? 0.72));
+    root.setProperty("--lx-bar-alpha", String(background.barOpacity ?? 0.76));
+  }, [background.chatOpacity, background.sideOpacity, background.railOpacity, background.barOpacity]);
   useEffect(() => {
     const onClick = (event: globalThis.MouseEvent) => {
       const button = (event.target as HTMLElement).closest("button");
@@ -2610,43 +2659,48 @@ export function App() {
   }, []);
   useEffect(() => {
     let disposed = false;
-    const sync = async (includeData: boolean) => {
+    // 壁纸已改 HTTP URL（由 fingerprint 驱动缓存），主界面不再需要 dataUrl。
+    // 始终用 include=false 拉取轻量状态，避免每次刷新/轮询重复编码传输 3.3MB 图片。
+    const sync = async () => {
       try {
-        const next = await lianxinApi.background(includeData);
+        const next = await lianxinApi.background(false);
         if (disposed) return;
-        if (includeData || next.fingerprint !== background.fingerprint) {
-          const full = includeData ? next : await lianxinApi.background(true);
-          if (!disposed) setBackground(full);
-        } else {
-          setBackground((current) =>
-            current.enabled === next.enabled &&
-            current.opacity === next.opacity &&
-            current.chatOpacity === next.chatOpacity &&
-            current.fitMode === next.fitMode
-              ? current
-              : {
-                  ...current,
-                  enabled: next.enabled,
-                  opacity: next.opacity,
-                  chatOpacity: next.chatOpacity,
-                  fitMode: next.fitMode,
-                },
-          );
-        }
+        setBackground((current) =>
+          current.enabled === next.enabled &&
+          current.opacity === next.opacity &&
+          current.chatOpacity === next.chatOpacity &&
+          current.sideOpacity === next.sideOpacity &&
+          current.railOpacity === next.railOpacity &&
+          current.barOpacity === next.barOpacity &&
+          current.fitMode === next.fitMode &&
+          current.fingerprint === next.fingerprint
+            ? current
+            : {
+                ...current,
+                enabled: next.enabled,
+                opacity: next.opacity,
+                chatOpacity: next.chatOpacity,
+                sideOpacity: next.sideOpacity,
+                railOpacity: next.railOpacity,
+                barOpacity: next.barOpacity,
+                fitMode: next.fitMode,
+                fingerprint: next.fingerprint,
+              },
+        );
       } catch {
         /* The bundled fallback remains visible while the API is offline. */
       }
     };
-    const refreshBackground = () => void sync(true);
+    const refreshBackground = () => void sync();
     window.addEventListener("lianxin-background-refresh", refreshBackground);
-    void sync(true);
-    const timer = window.setInterval(() => void sync(false), 800);
+    void sync();
+    const timer = window.setInterval(() => void sync(), 800);
     return () => {
       disposed = true;
       window.clearInterval(timer);
       window.removeEventListener("lianxin-background-refresh", refreshBackground);
     };
-  }, [background.fingerprint]);
+  }, []);
   useEffect(() => {
     let disposed = false;
     const sync = async (includeData: boolean) => {
@@ -3487,13 +3541,18 @@ export function App() {
     return () =>
       window.removeEventListener("message", handleEmbeddedWindowMessage);
   });
+  // 壁纸走带指纹的 HTTP URL：指纹不变则浏览器命中 immutable 缓存，
+  // 拖动透明度滑块时不再重复编码/传输 3.3MB data URL，也不产生图片空窗。
+  const wallpaperUrl = background.fingerprint
+    ? lianxinApi.backgroundImageUrl(background.fingerprint)
+    : "";
   const wallpaperStyle = {
     opacity: background.enabled
       ? Math.max(0, Math.min(1, background.opacity))
       : 0,
-    ...(background.dataUrl
+    ...(wallpaperUrl
       ? {
-          backgroundImage: `url(${background.dataUrl})`,
+          backgroundImage: `url("${wallpaperUrl}")`,
           backgroundSize:
             background.fitMode === "stretch" ? "100% 100%" : background.fitMode,
         }

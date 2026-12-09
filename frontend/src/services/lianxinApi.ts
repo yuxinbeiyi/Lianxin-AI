@@ -293,7 +293,7 @@ export type ExecutionTaskState = {
     reason?: string;
   };
 };
-export type BackgroundState = { enabled: boolean; opacity: number; chatOpacity?: number; fitMode: "cover" | "contain" | "stretch"; fingerprint: string; dataUrl?: string };
+export type BackgroundState = { enabled: boolean; opacity: number; chatOpacity?: number; sideOpacity?: number; railOpacity?: number; barOpacity?: number; fitMode: "cover" | "contain" | "stretch"; fingerprint: string; dataUrl?: string };
 export type AvatarState = { enabled: boolean; size: number; gap: number; border: boolean; assistantDataUrl?: string; userDataUrl?: string; characterDataUrl?: string; characterPath?: string; uploadedPath?: string; role?: "assistant" | "user" | "character"; sourcePath?: string; characterFingerprint?: string; fingerprint: string };
 export type PersonaPreview = { text: string; estimated_tokens: number; layers: string[]; error?: string };
 export type GrowthEvent = {
@@ -319,7 +319,7 @@ export type SettingsGlobal = {
   restoreWindowState: boolean; alwaysOnTop: boolean; reducedMotion: boolean; desktopNotifications: boolean;
   fontSize: number; noteFilePath: string; backgroundEnabled: boolean; backgroundSource: string;
   backgroundSourceType: "single" | "folder_random" | "folder_first"; backgroundOpacity: number;
-  chatBackgroundOpacity: number; backgroundFitMode: "cover" | "contain" | "stretch"; defaultBackgroundSource: string;
+  chatBackgroundOpacity: number; sideOpacity: number; railOpacity: number; barOpacity: number; backgroundFitMode: "cover" | "contain" | "stretch"; defaultBackgroundSource: string;
   avatarMode: "animated" | "static"; avatarPath: string; avatarSourcePath: string; firstMeetDate: string; autostart: boolean;
   segmentPauseChatMin: number; segmentPauseChatMax: number;
   segmentPauseSemanticMin: number; segmentPauseSemanticMax: number;
@@ -841,6 +841,7 @@ export const lianxinApi = {
   personaDelete: (id: string) => request<PersonaState>("/persona/delete", { method: "POST", body: JSON.stringify({ id }) }),
   fiveAxis: () => request<{ axes: Record<string, number>; mood: string }>("/emotion/five-axis"),
   background: (include = true) => request<BackgroundState>(`/settings/background?include=${include ? "1" : "0"}`),
+  backgroundImageUrl: (fingerprint: string) => `${API_ROOT}/settings/background/image?fp=${encodeURIComponent(fingerprint || "")}`,
   avatars: (include = true) => request<AvatarState>(`/settings/avatars?include=${include ? "1" : "0"}`),
   settingsPanels: () => request<SettingsPanelState>("/settings/panels"),
   decisionSettings: () => request<DecisionSettings>("/decision/settings"),

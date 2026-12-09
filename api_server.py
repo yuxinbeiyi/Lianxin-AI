@@ -1941,14 +1941,12 @@ class LianxinBridge:
         self._call_sound = None
         return {"playing": False}
 
-    def background_state(self, include_data: bool = True) -> dict:
-        """Expose the legacy wallpaper settings to the WebView as a data URL."""
-        # The settings dialog runs in a separate legacy process.  Constructing
-        # a fresh manager here avoids serving the API process's stale singleton.
-        from utils.settings import SettingsManager
-
-        settings = SettingsManager()
-        was_silent = bool(settings.silent_mode)
+    @staticmethod
+    def background_image_path(settings=None) -> Path:
+        """解析当前壁纸的真实文件路径（含 folder_* 取首张），供状态与 HTTP 端点共用。"""
+        if settings is None:
+            from utils.settings import SettingsManager
+            settings = SettingsManager()
         source = str(settings.background_source or "")
         source_type = settings.background_source_type
         path = Path(source).expanduser()
@@ -1958,6 +1956,16 @@ class LianxinBridge:
                 if item.is_file() and item.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
             )
             path = images[0] if images else Path()
+        return path
+
+    def background_state(self, include_data: bool = True) -> dict:
+        """Expose the legacy wallpaper settings to the WebView as a data URL."""
+        # The settings dialog runs in a separate legacy process.  Constructing
+        # a fresh manager here avoids serving the API process's stale singleton.
+        from utils.settings import SettingsManager
+
+        settings = SettingsManager()
+        path = self.background_image_path(settings)
         fingerprint = ""
         data_url = ""
         try:
@@ -1973,6 +1981,9 @@ class LianxinBridge:
             "enabled": bool(settings.background_enabled),
             "opacity": float(settings.background_opacity),
             "chatOpacity": float(settings.chat_background_opacity),
+            "sideOpacity": float(settings.side_opacity),
+            "railOpacity": float(settings.rail_opacity),
+            "barOpacity": float(settings.bar_opacity),
             "fitMode": settings.background_fit_mode,
             "fingerprint": fingerprint,
             "dataUrl": data_url,
@@ -2009,6 +2020,9 @@ class LianxinBridge:
                 "backgroundSourceType": settings.background_source_type,
                 "backgroundOpacity": float(settings.background_opacity),
                 "chatBackgroundOpacity": float(settings.chat_background_opacity),
+                "sideOpacity": float(settings.side_opacity),
+                "railOpacity": float(settings.rail_opacity),
+                "barOpacity": float(settings.bar_opacity),
                 "backgroundFitMode": settings.background_fit_mode,
                 "avatarMode": get_avatar_config().get("mode", "animated"),
                 "avatarPath": get_avatar_config().get("static_image_path", ""),
@@ -2091,6 +2105,9 @@ class LianxinBridge:
             elif key == "backgroundSourceType": settings.background_source_type = str(value)
             elif key == "backgroundOpacity": settings.background_opacity = max(0.0, min(1.0, float(value)))
             elif key == "chatBackgroundOpacity": settings.chat_background_opacity = max(0.0, min(1.0, float(value)))
+            elif key == "sideOpacity": settings.side_opacity = max(0.1, min(1.0, float(value)))
+            elif key == "railOpacity": settings.rail_opacity = max(0.1, min(1.0, float(value)))
+            elif key == "barOpacity": settings.bar_opacity = max(0.1, min(1.0, float(value)))
             elif key == "backgroundFitMode": settings.background_fit_mode = str(value)
         for key, value in sound_values.items():
             if key == "ttsVolume": settings.tts_volume = max(0.0, min(1.0, float(value)))
@@ -6515,6 +6532,23 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qs(urlparse(self.path).query)
                 include_data = (query.get("include") or ["1"])[0] != "0"
                 return self._send(bridge.background_state(include_data=include_data))
+            if path == "/api/settings/background/image":
+                # 壁纸 HTTP 通道：直接返回图片二进制，URL 由 ?fp=<fingerprint> 做缓存击穿。
+                # 路径始终从用户配置解析（不接受客户端传入的路径，避免目录穿越）；
+                # fp 仅作为缓存 bust 参数，缓存头用 immutable 让拖动滑块时零重复传输。
+                from utils.settings import SettingsManager
+                settings = SettingsManager()
+                if not settings.background_enabled:
+                    return self._send({"error": "wallpaper disabled"}, 404)
+                image_path = bridge.background_image_path(settings)
+                try:
+                    stat = image_path.stat()
+                    if not image_path.is_file() or stat.st_size > 12 * 1024 * 1024:
+                        return self._send({"error": "wallpaper not available"}, 404)
+                    mime = mimetypes.guess_type(image_path.name)[0] or "image/png"
+                    return self._send_file(image_path, mime, "public, max-age=31536000, immutable")
+                except (OSError, ValueError):
+                    return self._send({"error": "wallpaper not found"}, 404)
             if path == "/api/settings/panels":
                 return self._send(bridge.settings_panel_state())
             if path == "/api/decision/settings":
