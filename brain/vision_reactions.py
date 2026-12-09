@@ -12,6 +12,11 @@ import threading
 
 _REPLY_TIMEOUT = 20.0
 
+# 用户定稿：莲心不主动发消息，只在用户提问或手动触发时说话。
+# 这里只拦截摄像头事件（USER_ENTER / 久坐 / 手势等）的自动发言；
+# 手动「让莲心说说」走 speak_observation()，不受此开关影响。
+AUTO_EVENT_REACTIONS_ENABLED = False
+
 
 def _duration_text(seconds: float) -> str:
     minutes = max(0.0, float(seconds or 0.0)) / 60.0
@@ -161,6 +166,8 @@ class VisionReactions:
         self._workers: set = set()
 
     def handle(self, event: str) -> None:
+        if not AUTO_EVENT_REACTIONS_ENABLED:
+            return
         reaction = build_reaction(event)
         if reaction is None:
             return
