@@ -228,7 +228,10 @@ class ProactiveWorker(QThread):
         print(f"[观察-调试] → 调用 analyze_observation({path})...")
         desc = analyze_observation(path, source)
         print(f"[观察-调试] analyze_observation 完成: len={len(desc)}")
-        return path, desc
+        # Qwen 用完即销毁：转内存令牌，磁盘临时文件立即删除。
+        from brain.observation import adopt_observation_image
+        token = adopt_observation_image(path) or ""
+        return (token or None), desc
 
 
     def _do_shoulder_explore(self) -> tuple[Optional[str], Optional[str]]:

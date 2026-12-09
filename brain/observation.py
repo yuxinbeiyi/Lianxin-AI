@@ -5,9 +5,11 @@ Observation 模块：截图、摄像头抓拍、观察分析
 """
 
 import os
-import shutil
 import tempfile
+import threading
 import time
+import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
 
@@ -15,48 +17,120 @@ from typing import Optional
 # 新增视觉工具时只需改这里（brain/agent.py、api_server.py 共用）。
 OBSERVATION_TOOLS = ("capture_desktop", "capture_from_camera", "look_at_camera")
 
-# 观察图片托管目录：api_server 的 /api/attachments 只放行
-# ~/.lianxin/{images,files,observations}，所以临时截图必须先搬进来才能被前端加载。
+# 观察图片全部走内存态：Qwen 用完即销毁，不在磁盘留下任何图片文件。
+# 旧版落盘目录仅保留路径常量，用于识别/清理历史残留，不再写入。
 OBSERVATIONS_DIR = Path.home() / ".lianxin" / "observations"
 OBSERVATION_KEEP = 50
 
+_MEMORY_TTL = 30 * 60          # 内存图片最长保留 30 分钟（会话内可见足够）
+_MEMORY_MAX = 12               # 最多 12 张，约 5–10 MB，硬上限防膨胀
+_memory_images: "OrderedDict[str, dict]" = OrderedDict()
+_memory_lock = threading.RLock()
+
+_MEMORY_TOKEN_PREFIX = "obs-mem:"
+
+
+def _trim_memory_images(now: float) -> None:
+    expired = [
+        key for key, item in _memory_images.items()
+        if now - float(item.get("at") or 0) > _MEMORY_TTL
+    ]
+    for key in expired:
+        _memory_images.pop(key, None)
+    while len(_memory_images) > _MEMORY_MAX:
+        _memory_images.popitem(last=False)
+
+
+def get_memory_image(token: str) -> Optional[tuple[bytes, str]]:
+    """按令牌取回内存图片 (bytes, mime)；令牌无效或已过期返回 None。"""
+    key = str(token or "")
+    if not key.startswith(_MEMORY_TOKEN_PREFIX):
+        return None
+    with _memory_lock:
+        now = time.time()
+        item = _memory_images.get(key)
+        if item is None:
+            return None
+        if now - float(item.get("at") or 0) > _MEMORY_TTL:
+            _memory_images.pop(key, None)
+            return None
+        _memory_images.move_to_end(key)
+        return bytes(item.get("data") or b""), str(item.get("mime") or "image/jpeg")
+
 
 def adopt_observation_image(image_path: str, keep: int = OBSERVATION_KEEP) -> Optional[str]:
-    """把临时观察图片收进托管目录，返回新路径；失败返回 None。
+    """Qwen 用后即销毁：临时图片读入内存后立即从磁盘删除。
 
-    顺带清理超出 keep 张的旧观察图；临时原图搬迁成功后删除。
+    返回形如 ``obs-mem:<uuid>`` 的令牌，供 /api/attachments 从内存读取；
+    不写任何图片文件。失败返回 None（原临时文件同样会被删除）。
+    传入已是内存令牌时原样返回（幂等，兼容多级消费者）。
     """
+    raw = str(image_path or "")
+    if raw.startswith(_MEMORY_TOKEN_PREFIX):
+        return raw
+    src = Path(raw)
     try:
-        src = Path(str(image_path or ""))
         if not src.is_file():
             return None
-        OBSERVATIONS_DIR.mkdir(parents=True, exist_ok=True)
-        suffix = src.suffix or ".png"
-        stamp = int(time.time() * 1000)
-        dst = OBSERVATIONS_DIR / f"obs_{stamp}{suffix}"
-        counter = 1
-        while dst.exists():
-            dst = OBSERVATIONS_DIR / f"obs_{stamp}_{counter}{suffix}"
-            counter += 1
-        shutil.copy2(src, dst)
-        try:
-            src.unlink()
-        except OSError:
-            pass
-        try:
-            files = sorted(
-                OBSERVATIONS_DIR.glob("obs_*"),
-                key=lambda path: path.stat().st_mtime,
-                reverse=True,
-            )
-            for old in files[max(0, int(keep)):]:
-                old.unlink()
-        except OSError:
-            pass
-        return str(dst)
+        data = src.read_bytes()
+        if not data:
+            return None
+        suffix = (src.suffix or ".png").lower()
+        mime = "image/jpeg" if suffix in {".jpg", ".jpeg"} else "image/png"
+        token = f"{_MEMORY_TOKEN_PREFIX}{uuid.uuid4().hex}"
+        with _memory_lock:
+            _trim_memory_images(time.time())
+            _memory_images[token] = {"data": data, "mime": mime, "at": time.time()}
+            _trim_memory_images(time.time())
+        return token
     except Exception as exc:
         print(f"[观察] 收纳观察图片失败: {exc}", flush=True)
         return None
+    finally:
+        # 无论成功与否，Qwen 用过的临时图片立即从磁盘销毁。
+        try:
+            src.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def materialize_memory_image(token: str) -> Optional[str]:
+    """把内存图片临时落地供外部 SDK 使用（如 QQ 图片上传）。
+
+    返回的仍是临时文件；调用方必须在发送完成后立即 unlink。
+    内存图片不存在时返回 None。
+    """
+    result = get_memory_image(token)
+    if result is None:
+        return None
+    data, mime = result
+    suffix = ".jpg" if "jpeg" in mime else ".png"
+    try:
+        fd, path = tempfile.mkstemp(prefix="lianxin_send_", suffix=suffix)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        return path
+    except OSError as exc:
+        print(f"[观察] 临时导出图片失败: {exc}", flush=True)
+        return None
+
+
+def purge_legacy_observation_images() -> int:
+    """清理旧版落盘观察图缓存（obs_*），返回删除数量。仅处理本目录。"""
+    removed = 0
+    try:
+        if not OBSERVATIONS_DIR.is_dir():
+            return 0
+        for path in OBSERVATIONS_DIR.glob("obs_*"):
+            if path.is_file():
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+    except Exception as exc:
+        print(f"[观察] 清理旧观察图缓存失败: {exc}", flush=True)
+    return removed
 
 
 def capture_screen() -> Optional[str]:

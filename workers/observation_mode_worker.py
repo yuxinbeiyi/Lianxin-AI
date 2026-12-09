@@ -6,6 +6,7 @@ ObservationModeWorker：观察模式后台线程。
 import asyncio
 import os
 import random
+import tempfile
 import time
 from pathlib import Path
 from config import get_user_name
@@ -47,7 +48,9 @@ class ObservationModeWorker(QThread):
         self._rate_limiter = None
         self._cycle_limiter = None
         self._qq = None
-        self._photo_save_dir = Path.home() / ".lianxin" / "observations"
+        # 肩载观察照片只用系统临时目录，发送/分析后立即删除，
+        # 不写入 ~/.lianxin/observations 堆积图片垃圾。
+        self._photo_save_dir = Path(tempfile.gettempdir()) / "lianxin_observation"
         self._photo_save_dir.mkdir(parents=True, exist_ok=True)
         # 连续失败追踪（防止无限重试风暴）
         self._consecutive_failures = 0
@@ -152,6 +155,8 @@ class ObservationModeWorker(QThread):
 
         # ⑦ 发送图片 + 文字到 QQ（带打字延迟）
         self._send_observation(photo_path, cute_message)
+        # Qwen / QQ 都已用完：立即删除临时照片，不留磁盘副本。
+        self._unlink_photo(photo_path)
 
         # 发射桌面信号
         self.cycle_completed.emit(cute_message[:80])
@@ -231,6 +236,25 @@ class ObservationModeWorker(QThread):
             time.sleep(random.uniform(0.5, 1.5))
         return True
 
+    @staticmethod
+    def _unlink_photo(path: str) -> None:
+        """删除一轮观察产生的所有临时图片（原图 + 压缩图）。"""
+        for item in (path,):
+            if not item:
+                continue
+            try:
+                Path(item).unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            for stale in (Path(tempfile.gettempdir()) / "lianxin_observation").glob("obs_*"):
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
     def _take_photo(self) -> str:
         """拍照并压缩到 ≤200KB。
 
@@ -238,6 +262,8 @@ class ObservationModeWorker(QThread):
         解决 ESP32-CAM 在某些条件下返回旧帧缓存的问题。
         """
         try:
+            # 先清掉上次异常退出遗留的临时照片，避免堆积。
+            self._unlink_photo("")
             timestamp = time.strftime("%Y%m%d_%H%M%S")
             save_path = str(self._photo_save_dir / f"obs_{timestamp}.jpg")
 

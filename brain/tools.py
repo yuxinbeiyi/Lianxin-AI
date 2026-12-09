@@ -4741,12 +4741,16 @@ def capture_from_camera():
     authorized = camera_access_requested(context.get("request_text", ""), context.get("forced_tool"))
     if not authorized:
         return CAMERA_DENIAL
-    from brain.observation import capture_live_camera_frame, analyze_observation
+    from brain.observation import (
+        capture_live_camera_frame, analyze_observation, adopt_observation_image,
+    )
     path, source = capture_live_camera_frame(authorized=authorized)
     if not path:
         return _CAMERA_CAPTURE_FAIL
     desc = analyze_observation(path, source or "摄像头")
-    _save_observation(path, desc)
+    # Qwen 已读完：立刻转内存态并删除磁盘临时文件（用后即销毁）
+    token = adopt_observation_image(path)
+    _save_observation(token or "", desc)
     return _observation_tool_result(desc)
 
 
@@ -4764,21 +4768,24 @@ def look_at_camera():
         return CAMERA_DENIAL
     print("[视觉工具] look_at_camera 开始执行")
     from brain.observation import capture_live_camera_frame, analyze_observation
+    from brain.observation import adopt_observation_image
     path, source = capture_live_camera_frame(authorized=authorized)
     print(f"[视觉工具] look_at_camera 获取画面: {path}（来源 {source}）")
     if not path:
         return _CAMERA_CAPTURE_FAIL
     desc = analyze_observation(path, source or "视觉感知摄像头")
-    _save_observation(path, desc)
+    token = adopt_observation_image(path)
+    _save_observation(token or "", desc)
     return _observation_tool_result(desc)
 
 def capture_desktop():
-    from brain.observation import capture_screen, analyze_observation
+    from brain.observation import capture_screen, analyze_observation, adopt_observation_image
     path = capture_screen()
     if not path:
         return _SCREEN_CAPTURE_FAIL
     desc = analyze_observation(path, "截图")
-    _save_observation(path, desc)
+    token = adopt_observation_image(path)
+    _save_observation(token or "", desc)
     return _observation_tool_result(desc)
 
 

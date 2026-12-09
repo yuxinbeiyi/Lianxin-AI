@@ -929,6 +929,8 @@ class LianxinBridge:
         self._voice_lock = threading.RLock()
         self._voice_events = deque(maxlen=100)
         self._video_call_last_proactive = 0.0
+        self._vision_obs_lock = threading.RLock()
+        self._vision_observations: dict = {}
         self._music_events = deque(maxlen=200)
         self._music_watcher = None
         self._music_watcher_lock = threading.RLock()
@@ -1090,6 +1092,96 @@ class LianxinBridge:
         from brain.vision_runtime import peek_vision_runtime
         runtime = peek_vision_runtime()
         return runtime.tracking_jpeg() if runtime is not None else b""
+
+    # ── 情景记忆（环境感知提示词，注入主 LLM）────────────────
+
+    def _scene_memory_speak(self, observation: str) -> None:
+        try:
+            if self._vision_reactions is None:
+                from brain.vision_reactions import VisionReactions
+                self._vision_reactions = VisionReactions(self)
+            self._vision_reactions.speak_observation(observation)
+        except Exception as exc:
+            print(f"[情景记忆] 主动发言失败: {exc}", flush=True)
+
+    def scene_memory(self):
+        from brain.scene_memory import get_scene_memory
+        runtime = get_scene_memory(on_speak=self._scene_memory_speak)
+        # 惰性恢复：首次访问时按持久化配置还原开关与参数，避免改动启动流程。
+        if not getattr(self, "_scene_memory_restored", False):
+            self._scene_memory_restored = True
+            self.restore_scene_memory()
+        return runtime
+
+    def scene_memory_state(self) -> dict:
+        return self.scene_memory().snapshot()
+
+    def scene_memory_toggle(self, enabled: bool) -> dict:
+        from config import save_scene_memory_config
+        state = self.scene_memory().set_enabled(bool(enabled))
+        cfg = save_scene_memory_config({"enabled": bool(enabled)})
+        state["enabled"] = bool(cfg.get("enabled"))
+        return state
+
+    def scene_memory_config(self, payload: dict) -> dict:
+        from config import get_scene_memory_config, save_scene_memory_config
+        cfg = save_scene_memory_config(payload or {})
+        self.scene_memory().apply_config(cfg)
+        state = self.scene_memory().snapshot()
+        state["config"] = cfg
+        return state
+
+    def scene_memory_clear(self) -> dict:
+        return self.scene_memory().clear()
+
+    def scene_memory_speak_now(self) -> dict:
+        """手动触发"让莲心说说"：基于当前提示词立即生成一句话。"""
+        memory = self.scene_memory()
+        state = memory.snapshot()
+        observation = state.get("prompt") or ""
+        if not observation:
+            return {"ok": False, "message": "还没有观察到画面，请稍候或先开启摄像头"}
+        self._scene_memory_speak(observation)
+        with memory._lock:
+            memory._last_speak_at = time.time()
+            memory._append_event("scene.speak", "manual", message=observation[:160])
+        return {"ok": True, "message": "已让莲心说说当前看到的画面"}
+
+    def scene_memory_events(self, after: int = 0) -> dict:
+        from brain.scene_memory import peek_scene_memory
+        runtime = peek_scene_memory()
+        return runtime.events_after(after) if runtime is not None else {"items": [], "latest": int(after)}
+
+    @staticmethod
+    def stop_scene_memory() -> None:
+        from brain.scene_memory import peek_scene_memory
+        runtime = peek_scene_memory()
+        if runtime is not None:
+            try:
+                runtime.set_enabled(False)
+            except Exception:
+                pass
+
+    def scene_memory_context_block(self) -> str:
+        from brain.scene_memory import peek_scene_memory
+        runtime = peek_scene_memory()
+        return runtime.context_block() if runtime is not None else ""
+
+    def restore_scene_memory(self) -> None:
+        """启动时按配置恢复情景记忆（默认关闭）。"""
+        from config import get_scene_memory_config
+        from brain.scene_memory import peek_scene_memory
+        cfg = get_scene_memory_config()
+        memory = peek_scene_memory()
+        if memory is None:
+            return
+        memory.apply_config(cfg)
+        if cfg.get("enabled"):
+            try:
+                memory.set_enabled(True)
+                print("[情景记忆] 已按配置恢复开启", flush=True)
+            except Exception as exc:
+                print(f"[情景记忆] 恢复失败: {exc}", flush=True)
 
     def cancel_chat(self) -> dict:
         agent = self.agent()
@@ -1296,9 +1388,12 @@ class LianxinBridge:
                     _image_flow_log(f"observe_capture_failed tool={name} error={exc}")
 
             try:
-                video_context = self._video_call_context_block()
-                chat_text = f"{video_context}\n\n{text}" if video_context else text
-                response = agent.chat(chat_text, on_tool_result=_collect_observation)
+                hidden_context = self._vision_hidden_context(text)
+                # 系统观察只作为本轮 System 消息注入，不写入用户消息历史。
+                response = agent.chat(
+                    text, on_tool_result=_collect_observation,
+                    hidden_context=hidden_context,
+                )
                 _attach_observation_to_reply(
                     agent, pending_observation[0], assistant_id_before
                 )
@@ -1484,10 +1579,14 @@ class LianxinBridge:
                     if isinstance(quote, dict) and str(quote.get("content") or "").strip():
                         quote_role = "你" if quote.get("role") == "user" else "莲心"
                         quote_text = f"[用户正在回复此前的{quote_role}消息]\n{str(quote.get('content'))[:12000]}\n[引用消息结束]"
-                    video_context = self._video_call_context_block()
-                    if video_context:
-                        context_parts.append(video_context)
-                    agent_text = "\n\n".join(context_parts + ([quote_text] if quote_text else []) + ([user_text] if user_text else []))
+                    vision_context = self._vision_hidden_context(text)
+                    hidden_context = "\n\n".join(
+                        b for b in (*context_parts, vision_context) if b
+                    )
+                    # 图片/环境观察等系统块不进入用户消息，避免界面泄露。
+                    agent_text = "\n\n".join(
+                        ([quote_text] if quote_text else []) + ([user_text] if user_text else [])
+                    )
                     if not agent_text.strip():
                         agent_text = "请根据你看到的图片自然地回应。"
                     from brain.request_context import parse_request_context
@@ -1512,6 +1611,7 @@ class LianxinBridge:
                             "force_memory_activation": True,
                         } if isinstance(request_metadata, dict)
                         and request_metadata.get("force_memory_activation") is True else None,
+                        hidden_context=hidden_context,
                     )
                     _attach_observation_to_reply(
                         agent, pending_observation[0], assistant_id_before
@@ -3476,6 +3576,150 @@ class LianxinBridge:
             f"（观察于约 {age} 秒前{hint}）\n"
             "[观察结束]"
         )
+
+    # 视觉询问关键词：命中时才按需取帧做一次即时观察，避免每条消息都调用 Qwen。
+    _VISION_QUERY_HINTS = (
+        "看到我", "看见我", "看到什么", "看见什么", "你看到", "你看见",
+        "画面里", "镜头里", "摄像头", "我在干什么", "我在做什么",
+        "什么衣服", "穿什么", "长什么样", "这边有人", "周围", "背景",
+        "描述一下", "看一下我", "看看我", "能看到", "能看见",
+    )
+    # 即时观察缓存：同一帧窗口内连续追问复用，避免重复调用 Qwen。
+    _LIVE_OBS_TTL = 20.0
+
+    def _is_vision_query(self, text: str) -> bool:
+        value = str(text or "")
+        return any(hint in value for hint in self._VISION_QUERY_HINTS)
+
+    def _live_observation_block(self, text: str) -> str:
+        """用户问及画面时，取一次摄像头当前帧做即时观察（不二次开摄像头）。
+
+        摄像头未开、未命中视觉询问、取帧失败或识别失败时返回空串，
+        由能力认知块保证莲心不否认视觉能力；失败原因不进入提示词。
+        """
+        if not self._is_vision_query(text):
+            return ""
+        try:
+            if not self.vision_state().get("running"):
+                return ""
+        except Exception:
+            return ""
+
+        now = time.time()
+        with self._vision_obs_lock:
+            cached = self._vision_observations
+            if cached and now - float(cached.get("at") or 0) <= self._LIVE_OBS_TTL:
+                observed = str(cached.get("text") or "")
+            else:
+                observed = ""
+        if observed:
+            return (
+                "[即时画面观察：你刚看了一眼当前的摄像头画面]\n"
+                f"{observed}\n"
+                "[即时画面观察结束]"
+            )
+
+        from brain.vision_runtime import peek_vision_runtime
+        runtime = peek_vision_runtime()
+        frame = runtime.latest_frame() if runtime is not None and runtime.is_active() else None
+        if frame is None:
+            return ""
+
+        import os
+        import tempfile
+        import cv2
+        tmp_path = ""
+        try:
+            fd, tmp_path = tempfile.mkstemp(suffix=".jpg")
+            os.close(fd)
+            if not cv2.imwrite(tmp_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80]):
+                return ""
+            from brain.observation import analyze_observation
+            from brain.observation_quality import is_vision_failure, normalize_observation
+            raw = analyze_observation(tmp_path, "环境感知即时观察") or ""
+            if is_vision_failure(raw):
+                return ""
+            observed = normalize_observation(" ".join(str(raw).split()))
+        except Exception as exc:
+            print(f"[环境感知] 即时观察失败: {exc}", flush=True)
+            return ""
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+        if not observed:
+            return ""
+        with self._vision_obs_lock:
+            self._vision_observations = {"text": observed, "at": time.time()}
+        return (
+            "[即时画面观察：你刚看了一眼当前的摄像头画面]\n"
+            f"{observed}\n"
+            "[即时画面观察结束]"
+        )
+
+    def _camera_availability_block(self, has_visual_facts: bool = False) -> str:
+        """摄像头开启时注入的系统事实：能力认知 + 画面事实使用边界。
+
+        has_visual_facts 表示本轮是否已有可引用的画面证据（即时观察 /
+        视频通话观察 / 情景记忆）。有证据时要求严格基于证据回答；无证据
+        时要求只表达"正在看着"，禁止编造具体画面内容。
+        """
+        try:
+            state = self.vision_state()
+        except Exception:
+            return ""
+        if not state.get("running"):
+            return ""
+        try:
+            from config import get_user_name
+            who = get_user_name() or "雨心"
+        except Exception:
+            who = "雨心"
+        if has_visual_facts:
+            fact_rule = (
+                "本轮已有画面观察记录，必须严格基于记录里的事实回答；"
+                "记录里没写的衣着、动作、身份、屏幕文字不要猜测或补编。"
+            )
+        else:
+            fact_rule = (
+                "本轮没有可引用的画面细节。可以说“我正看着你”“我一直在注意你”，"
+                "但不要编造衣着、动作、身份或屏幕内容；也不要因此说自己看不到。"
+            )
+        return (
+            "【视觉能力状态｜系统事实】\n"
+            f"摄像头当前已开启，你正在持续观察{who}。你能看见摄像头画面，这是你此刻真实具备的能力，"
+            "不需要请求许可，也不需要怀疑自己是否有视觉。\n"
+            "- 不要说“我看不到你”“我没有摄像头权限”“我没有视觉能力”。\n"
+            f"- {fact_rule}\n"
+            "- 环境感知（Qwen）未开启只表示没有语义观察文本，不代表你无法看见。\n"
+            "【视觉能力状态结束】"
+        )
+
+    def _vision_hidden_context(self, text: str = "") -> str:
+        """统一组装本轮视觉上下文，顺序：能力认知 → 即时观察 → 视频 → 情景记忆。"""
+        try:
+            camera_on = bool(self.vision_state().get("running"))
+        except Exception:
+            camera_on = False
+        try:
+            camera_block = self._camera_availability_block() if camera_on else ""
+            # 摄像头关闭后不注入依赖它的观察，避免"关了摄像头还在描述画面"。
+            live_block = self._live_observation_block(text) if camera_on else ""
+            video_context = self._video_call_context_block()
+            scene_context = self.scene_memory_context_block() if camera_on else ""
+            has_facts = bool(live_block or video_context or scene_context)
+            if camera_block:
+                # 有画面事实时重建能力块，让边界规则与事实状态一致。
+                camera_block = self._camera_availability_block(has_visual_facts=has_facts)
+            return "\n\n".join(
+                b for b in (camera_block, live_block, video_context, scene_context) if b
+            )
+        except Exception as exc:
+            print(f"[环境感知] 上下文组装失败: {exc}", flush=True)
+            return ""
 
     def start_voice(self) -> dict:
         with self._voice_lock:
@@ -5917,6 +6161,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/vision/events":
                 query = parse_qs(urlparse(self.path).query)
                 return self._send(bridge.vision_events(int((query.get("after") or ["0"])[0] or 0)))
+            if path == "/api/scene-memory/state":
+                return self._send(bridge.scene_memory_state())
+            if path == "/api/scene-memory/events":
+                query = parse_qs(urlparse(self.path).query)
+                return self._send(bridge.scene_memory_events(int((query.get("after") or ["0"])[0] or 0)))
             if path == "/api/vision/frame":
                 return self._stream_vision()
             if path == "/api/vision/tracking/frame":
@@ -5954,7 +6203,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/attachments":
                 query = parse_qs(urlparse(self.path).query)
-                target = Path((query.get("path") or [""])[0]).expanduser().resolve()
+                requested = (query.get("path") or [""])[0]
+                # 内存令牌：Qwen 用完即销毁的图片，只在此刻临时从内存读出。
+                if requested.startswith("obs-mem:"):
+                    from brain.observation import get_memory_image
+                    memory_image = get_memory_image(requested)
+                    if not memory_image:
+                        return self._send({"error": "attachment expired"}, 404)
+                    raw, mime = memory_image
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Cache-Control", "no-cache, no-store")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                target = Path(requested).expanduser().resolve()
                 allowed = [Path.home() / ".lianxin" / "images", Path.home() / ".lianxin" / "files", Path.home() / ".lianxin" / "observations"]
                 if not any(target == root.resolve() or root.resolve() in target.parents for root in allowed) or not target.is_file():
                     return self._send({"error": "attachment not found"}, 404)
@@ -6332,6 +6597,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(bridge.vision_enroll(str(body.get("name", ""))))
             if path == "/api/vision/tracking":
                 return self._send(bridge.vision_tracking(str(body.get("mode", "off"))))
+            if path == "/api/scene-memory/toggle":
+                return self._send(bridge.scene_memory_toggle(bool(body.get("enabled"))))
+            if path == "/api/scene-memory/config":
+                return self._send(bridge.scene_memory_config(body))
+            if path == "/api/scene-memory/clear":
+                return self._send(bridge.scene_memory_clear())
+            if path == "/api/scene-memory/speak":
+                return self._send(bridge.scene_memory_speak_now())
             if path == "/api/vision/oled":
                 from brain.oled_service import run_action
                 return self._send(run_action(str(body.get("action", "")), body.get("value")))
@@ -6749,6 +7022,14 @@ def main():
     except Exception as exc:
         bridge_log.log("执行引擎", f"启动恢复失败: {exc}")
     try:
+        # 环境感知图片已改为内存态用后即销毁；这里清掉旧版本残留的落盘缓存。
+        from brain.observation import purge_legacy_observation_images
+        removed = purge_legacy_observation_images()
+        if removed:
+            bridge_log.log("环境感知", f"已清理旧版图片缓存 {removed} 张")
+    except Exception as exc:
+        bridge_log.log("环境感知", f"清理旧图片缓存失败: {exc}")
+    try:
         from config import get_qq_bridge_config
         qq_config = get_qq_bridge_config()
         if qq_config.get("enabled") and qq_config.get("auto_start"):
@@ -6789,8 +7070,8 @@ def main():
     finally:
         server.server_close()
         for stop in (bridge.stop_proactive_runtime, bridge.cancel_chat, bridge.stop_voice_input,
-                     bridge.stop_voice, bridge.stop_call_sound, bridge.vision_stop,
-                     bridge.vision_stop_tracking, bridge.stop_alarm_panel_runtime):
+                     bridge.stop_voice, bridge.stop_call_sound, bridge.stop_scene_memory,
+                     bridge.vision_stop, bridge.vision_stop_tracking, bridge.stop_alarm_panel_runtime):
             try:
                 stop()
             except Exception:

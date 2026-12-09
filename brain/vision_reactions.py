@@ -217,6 +217,32 @@ class VisionReactions:
             print("[视觉反应] 生成超时，使用模板兜底", flush=True)
         return result.get("text", "")
 
+    def speak_observation(self, observation: str) -> None:
+        """情景记忆主动发言：用观察事实生成一句自然的话并朗读。
+
+        与 handle() 的区别：这是用户显式开启的功能，且已在 scene_memory
+        侧做过冷却/显著性/去重判定，这里不再检查冷却，只负责生成与输出。
+        """
+        text = str(observation or "").strip()
+        if not text:
+            return
+        reaction = _reaction(
+            event_text=(
+                "你通过环境感知看到了用户当前的画面，事实如下："
+                f"{text}。"
+                "如果其中有值得自然提及的变化，就用一句话轻松地告诉用户；"
+                "如果没有必要开口，就只说'我看到了'。不要猜测用户意图，"
+                "不要重复描述用户一直没变的东西。"
+            ),
+            fallbacks=["我看到了。"],
+            on_speaking="skip",
+        )
+        if self._is_speaking():
+            return
+        if not self._lock.acquire(blocking=False):
+            return
+        threading.Thread(target=self._reply, args=(reaction,), daemon=True).start()
+
     def _deliver(self, text: str) -> None:
         text = str(text or "").strip()
         if not text:

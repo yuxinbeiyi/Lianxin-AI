@@ -2517,16 +2517,30 @@ class QQBridgeWorker(QThread):
         self._send_msg(params)
 
     def _send_observation_image(self, msg_ctx: dict) -> bool:
-        """Send the most recent desktop/camera capture as a QQ image message."""
+        """Send the most recent desktop/camera capture as a QQ image message.
+
+        观察图片现在只存在于内存（Qwen 用后即销毁）。这里仅为 QQ SDK 临时
+        落地一次，发送完成后立刻删除，磁盘不留任何副本。
+        """
+        import os
+        temp_path = ""
         try:
             from brain.tools import get_observation_image
             observation = get_observation_image()
-            image_path = observation.get("path") if observation else None
-            if not image_path or not Path(image_path).is_file():
-                self._log(f"[图片] 采集图片不存在: {image_path}")
+            token = str(observation.get("path") or "") if observation else ""
+            if not token:
+                self._log("[图片] 无可发送的采集图片")
+                return False
+            if token.startswith("obs-mem:"):
+                from brain.observation import materialize_memory_image
+                temp_path = materialize_memory_image(token) or ""
+            elif Path(token).is_file():
+                temp_path = token
+            if not temp_path or not Path(temp_path).is_file():
+                self._log(f"[图片] 采集图片不存在: {token}")
                 return False
 
-            normalized = str(Path(image_path).resolve()).replace("\\", "/")
+            normalized = str(Path(temp_path).resolve()).replace("\\", "/")
             params = {
                 "message_type": msg_ctx.get("message_type", "private"),
                 "user_id": msg_ctx.get("user_id"),
@@ -2538,6 +2552,12 @@ class QQBridgeWorker(QThread):
         except Exception as exc:
             self._log(f"[图片] 发送采集图片异常: {exc}")
             return False
+        finally:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
 
     def send_file_to_qq(self, file_path: str, name: str = "", user_id: str = "") -> str:
         """将本地文件发送到主人的 QQ 私聊。

@@ -70,7 +70,9 @@ _SILICONFLOW_DEFAULTS = {
     "ollama_models_dir":       "",     # 可选：OLLAMA_MODELS，指向已有模型库
     "ollama_fallback_to_api":  True,   # 本地失败时回退云端（需已配置 API Key）
     # ── 显存优化（原生 /api/generate options + 服务端环境变量）──
-    # num_ctx: 上下文长度。实测 qwen3vl:2b 从 4096→2048 可省约 220MB；识图任务用 2048 足够。
+    # num_ctx: 上下文长度。需与模型驻留实例一致，否则每次识图都会强制重载模型（观察流停更）。
+    # 实测 qwen3vl:2b 图片编码固定占用 1579 token；2048 下输出余量约 469 token（中文约 400~500 字），
+    # 已足够承载放宽后的观察描述，且较 4096 省约 220MB。改此值后需重载模型使驻留实例对齐。
     "ollama_num_ctx":          2048,
     # num_gpu: 驻留 GPU 的层数。-1=全部层；0=纯 CPU；16=前 16 层上 GPU。
     # 实测 2B 模型从 -1→16 显存约 2.7GB→1.26GB，代价是推理变慢。
@@ -81,6 +83,19 @@ _SILICONFLOW_DEFAULTS = {
     # kv_cache_type: f16(默认) / q8_0(约省一半) / q4_0(约省四分之三)，需 Flash Attention。
     "ollama_kv_cache_type":    "f16",
     "ollama_flash_attention":  False,
+}
+
+# ── 情景记忆（环境感知提示词）默认值 ───────────────────────
+# 默认关闭：必须由用户在环境感知面板显式开启；开启后按 8 秒周期从摄像头
+# 关键帧生成"当前环境"提示词，注入主 LLM。不落盘，仅内存保留最近 3 条摘要。
+_SCENE_MEMORY_DEFAULTS = {
+    "enabled":             False,
+    "sample_interval":     8,    # 关键帧采样间隔（秒），3~60
+    "window_seconds":      90,   # 关键帧窗口时长（秒），30~600
+    "window_max":          12,   # 关键帧窗口条数，2~48
+    "speak_cooldown":      60,   # 主动发言冷却（秒），0~600（仅 proactive_speak 开启时生效）
+    "salience_threshold":  0.7,  # 主动发言显著性阈值，0~1（仅 proactive_speak 开启时生效）
+    "proactive_speak":     False, # 自动主动发言：默认关闭，只在用户提问时由提示词驱动
 }
 
 # 已知不适合使用的视觉模型 → 迁移原因（读取配置时会自动换回默认模型）
@@ -430,6 +445,42 @@ def save_siliconflow_config(config: dict):
     full = _load_full_config()
     full["siliconflow"] = config
     _save_full_config(full)
+
+
+# ── 情景记忆配置 ─────────────────────────────────────────────
+
+def get_scene_memory_config() -> dict:
+    """读取情景记忆配置，缺失字段用默认值补全并做范围收敛。"""
+    full = _load_full_config()
+    saved = full.get("scene_memory", {}) or {}
+    result: dict = {}
+    for key, default in _SCENE_MEMORY_DEFAULTS.items():
+        result[key] = saved.get(key, default)
+    result["enabled"] = bool(result["enabled"])
+    result["sample_interval"] = max(3, min(60, int(result["sample_interval"] or 8)))
+    result["window_seconds"] = max(30, min(600, int(result["window_seconds"] or 90)))
+    result["window_max"] = max(2, min(48, int(result["window_max"] or 12)))
+    result["speak_cooldown"] = max(0, min(600, int(result["speak_cooldown"] or 60)))
+    try:
+        result["salience_threshold"] = max(0.0, min(1.0, float(result["salience_threshold"])))
+    except (TypeError, ValueError):
+        result["salience_threshold"] = 0.7
+    return result
+
+
+def save_scene_memory_config(config: dict):
+    """保存情景记忆配置（仅更新 scene_memory 部分）。
+
+    写入前先经 get_scene_memory_config 做一次范围收敛，避免越界脏值落盘。
+    """
+    full = _load_full_config()
+    full["scene_memory"] = {k: v for k, v in dict(config or {}).items() if k in _SCENE_MEMORY_DEFAULTS}
+    _save_full_config(full)
+    normalized = get_scene_memory_config()
+    full = _load_full_config()
+    full["scene_memory"] = normalized
+    _save_full_config(full)
+    return normalized
 
 
 # ── 阿里云 STT 配置（新增）────────────────────────────────────

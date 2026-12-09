@@ -446,6 +446,43 @@ export type VisionEvent = {
   timestamp: number;
 };
 
+// ── 情景记忆（环境感知提示词）──────────────────────────────
+export type SceneObservation = {
+  id: string;
+  text: string;
+  tags: string[];
+  salience: number;
+  timestamp: number;
+};
+export type SceneConfig = {
+  sample_interval: number;
+  window_seconds: number;
+  window_max: number;
+  proactive_speak: boolean;
+  speak_cooldown: number;
+  salience_threshold: number;
+};
+export type SceneMemoryState = {
+  enabled: boolean;
+  running: boolean;
+  prompt: string;
+  promptAt: number;
+  observations: SceneObservation[];
+  recentSummaries: string[];
+  lastObserveAt: number;
+  lastSpeakAt: number;
+  error: string;
+  config: SceneConfig;
+};
+export type SceneEvent = {
+  id: number;
+  type: string;
+  state: string;
+  timestamp: number;
+  message?: string;
+  tags?: string[];
+};
+
 export type HistorySession = {
   id: number;
   title: string;
@@ -825,6 +862,12 @@ export const lianxinApi = {
   visionEnroll: (name: string) => request<{ ok: boolean; name: string }>("/vision/enroll", { method: "POST", body: JSON.stringify({ name }) }),
   visionEvents: (after: number) => request<{ items: VisionEvent[]; latest: number }>(`/vision/events?after=${after}`),
   visionTracking: (mode: "esp32" | "simulate" | "off") => request<VisionState>("/vision/tracking", { method: "POST", body: JSON.stringify({ mode }) }),
+  sceneMemoryState: () => request<SceneMemoryState>("/scene-memory/state"),
+  sceneMemoryToggle: (enabled: boolean) => request<SceneMemoryState>("/scene-memory/toggle", { method: "POST", body: JSON.stringify({ enabled }) }),
+  sceneMemoryConfig: (config: Partial<SceneConfig>) => request<SceneMemoryState>("/scene-memory/config", { method: "POST", body: JSON.stringify(config) }),
+  sceneMemoryClear: () => request<SceneMemoryState>("/scene-memory/clear", { method: "POST", body: "{}" }),
+  sceneMemorySpeak: () => request<{ ok: boolean; message: string }>("/scene-memory/speak", { method: "POST", body: "{}" }),
+  sceneMemoryEvents: (after: number) => request<{ items: SceneEvent[]; latest: number }>(`/scene-memory/events?after=${after}`),
   socialChatState: (channel: SocialChatChannel) => request<SocialChatState>(`/social-chat/${channel}/state`),
   saveSocialChat: (channel: SocialChatChannel, payload: { revision: string; settings: SocialChatSettings }) => request<SocialChatState>(`/social-chat/${channel}/save`, { method: "POST", body: JSON.stringify(payload) }),
   socialChatAction: (channel: SocialChatChannel, action: "auto-start" | "fast-reply" | "connect" | "disconnect" | "retry", payload: Record<string, unknown> = {}) => request<Record<string, unknown>>(`/social-chat/${channel}/${action}`, { method: "POST", body: JSON.stringify(payload) }),

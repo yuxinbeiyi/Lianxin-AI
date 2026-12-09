@@ -7,11 +7,11 @@ import re
 
 OBSERVATION_PROMPT = """请只记录画面中能够直接确认的事实，供另一个对话模型使用。
 要求：
-1. 控制在350字以内，优先写人物、物体、屏幕主要内容和可辨认文字；
+1. 尽量完整，优先写人物、物体、屏幕主要内容和可辨认文字；画面信息丰富时可写到约450字，不要因篇幅限制而遗漏关键细节；
 2. 不要寒暄，不要写“好的”“以下是详细描述”，不要使用Markdown标题；
 3. 看不清的文字、应用名称、人物身份必须写“不确定”，严禁根据图标或相似字猜测；
 4. 不推断用户情绪、意图、工作进度或屏幕外发生的事情；
-5. 使用3到6条简短事实，每条一行。"""
+5. 使用6到12条事实，每条一行；画面简单时不必凑数，画面丰富时请完整列出。"""
 
 _INTRO_RE = re.compile(
     r"^(?:好的[，,。！!\s]*|这(?:张)?图片(?:展示|显示|中)[^：:\n]{0,80}[：:]?\s*|"
@@ -40,7 +40,7 @@ def is_vision_failure(text: str) -> bool:
     return str(text or "").lstrip().startswith(VISION_FAILURE_PREFIXES)
 
 
-def normalize_observation(text: str, max_chars: int = 600) -> str:
+def normalize_observation(text: str, max_chars: int = 900) -> str:
     """去掉报告腔、危险推断和常见 OCR 误认，并限制上下文体积。
 
     失败原因统一返回空串——调用方应先 is_vision_failure() 判断，

@@ -857,11 +857,14 @@ class AgentCore:
             response_guard=None,
             on_tool_enable_request=None,
             on_browser_confirmation=None,
-            request_metadata: dict | None = None) -> str:
+            request_metadata: dict | None = None,
+            hidden_context: str = "") -> str:
         """
         处理用户消息并返回 AI 回复。
 
         参数:
+            hidden_context:    仅注入本轮 Request 的 System 消息，不写入会话历史、
+                               不出现在界面用户消息气泡中（用于环境感知等系统观察）。
             disable_tools:     True 表示此轮不走工具调用，纯聊天模式。
             interrupt_queue:   queue.Queue | None，用户中途插话的消息队列。
             on_interrupt:      callable(msg) -> str，处理插话的 LLM 回调。
@@ -891,6 +894,8 @@ class AgentCore:
         workflow_store = None
         workflow_run_id = 0
         self._prepared_document_context = ""
+        # 系统观察类注入只存在于本轮请求的 System 消息，绝不写入 user_message。
+        self._hidden_context = str(hidden_context or "").strip()
         try:
             from brain.workflow import get_workflow_store
 
@@ -1100,6 +1105,7 @@ class AgentCore:
             self._prepared_document_context = ""
             raise
         finally:
+            self._hidden_context = ""
             try:
                 from brain.memory_activation_debug import finish_activation_debug
                 finish_activation_debug(self, failed=_activation_loop_failed)
@@ -3238,6 +3244,9 @@ class AgentCore:
             self._request_tool_audit = []
         self._request_enabled_tool_names: set[str] = set()
         messages = self._build_request_system_messages(persona_snapshot)
+        if getattr(self, "_hidden_context", ""):
+            messages.append({"role": "system", "content": self._hidden_context,
+                             "_module": "hidden_context"})
         self._web_reread_target_urls = ()
         self._web_reread_completed_urls: set[str] = set()
         self._web_reread_request = False
