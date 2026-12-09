@@ -26,6 +26,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+# 在任何第三方库（litellm/openai/wechatauto）被 import 之前钉住全局日志级别，
+# 否则这些库会在 import 时把 root logger 拉到 DEBUG，把 debug.log 刷成几十 MB。
+from utils import log_hygiene
+log_hygiene.install()
+
 from config import get_tts_config, save_tts_config
 
 
@@ -641,13 +646,15 @@ def _memory_heartbeat_loop() -> None:
             bridge_log.log("内存", f"心跳 {rss_text} {avail_text} {percent_text}")
         except Exception:
             pass
-        time.sleep(30)
+        # 心跳仅用于确认进程存活；30 秒一次会在长会话里刷屏，降频到 2 分钟。
+        time.sleep(120)
 
 
 def _watchdog_loop() -> None:
     """Periodic health check while the HTTP server is running."""
     while True:
-        time.sleep(60)
+        # 健康检查同理降频到 3 分钟，异常仍由各链路的 ERROR 日志即时暴露。
+        time.sleep(180)
         try:
             bridge_log.log(
                 "看门狗",

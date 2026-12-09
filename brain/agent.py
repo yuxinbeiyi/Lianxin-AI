@@ -11,10 +11,12 @@ import threading
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-import os as _os
-_os.environ.setdefault("LITELLM_LOG", "ERROR")  # 抑制 litellm 导入时的 WARNING
-# 使用随包内置的计价表，避免每次启动都去 GitHub 拉取远程 cost map（离线时必失败）。
-_os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+# 统一日志治理：钉住全局 logging 级别，抑制 litellm/openai 等库的 DEBUG
+# 噪声（逐 token delta、完整 curl 请求体、成本表告警），仅保留对排障有用的
+# ERROR/WARNING。必须在任何 litellm 相关 import 之前调用。
+from utils import log_hygiene
+log_hygiene.install()
+
 import litellm
 litellm.set_verbose = False
 litellm.suppress_debug_info = True  # 关闭 "Give Feedback" stderr 输出

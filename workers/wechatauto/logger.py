@@ -39,37 +39,36 @@ class WechatautoLogger:
         self.set_debug(False)
 
     def setup_logger(self) -> logging.Logger:
-        """设置日志记录器"""
-        # 配置根记录器
-        root_logger = logging.getLogger()
-        root_logger.setLevel(logging.DEBUG)
+        """设置日志记录器（仅配置 wechatauto 自身，不污染全局 root）。
 
-        # 添加asyncio日志过滤
+        历史实现曾把 root logger 设为 DEBUG 并 ``handlers.clear()``，导致
+        litellm 等库继承 DEBUG 后把 debug.log 刷成几十 MB。这里改为只管理
+        ``wechatauto`` 自己的 logger 与 handler。
+        """
+        # 仅做第三方库过滤，不再改动全局 root 的级别与 handler。
         logging.getLogger('asyncio').setLevel(logging.WARNING)
-
-        # 设置第三方库的日志级别
         logging.getLogger('comtypes').setLevel(logging.WARNING)
         logging.getLogger('urllib3').setLevel(logging.WARNING)
         logging.getLogger('requests').setLevel(logging.WARNING)
 
-        # 清除现有处理器
-        root_logger.handlers.clear()
+        logger = logging.getLogger(self.name)
+        logger.setLevel(logging.INFO)
 
         # 格式
         fmt = '%(asctime)s [%(name)s] [%(levelname)s] [%(filename)s:%(lineno)d]  %(message)s'
 
-        # 控制台处理器（带颜色）
+        # 控制台处理器（带颜色），只挂在 wechatauto 自身 logger 上
         self.console_handler = logging.StreamHandler()
         console_formatter = ColoredFormatter(
             fmt=fmt,
             datefmt="%Y-%m-%d %H:%M:%S"
         )
         self.console_handler.setFormatter(console_formatter)
-        self.console_handler.setLevel(logging.DEBUG)
+        self.console_handler.setLevel(logging.INFO)
 
-        root_logger.addHandler(self.console_handler)
+        logger.addHandler(self.console_handler)
 
-        return logging.getLogger(self.name)
+        return logger
 
     def setup_file_logger(self):
         """根据WxParam.ENABLE_FILE_LOGGER决定是否创建文件日志处理器"""
@@ -92,15 +91,16 @@ class WechatautoLogger:
         self.file_handler.setFormatter(file_formatter)
         self.file_handler.setLevel(logging.DEBUG)
 
-        # 将文件处理器添加到日志记录器
-        logging.getLogger().addHandler(self.file_handler)
+        # 将文件处理器只添加到 wechatauto 自身 logger，不污染 root
+        self.logger.addHandler(self.file_handler)
 
     def set_debug(self, debug=False):
-        """动态设置日志级别"""
-        if debug:
-            self.console_handler.setLevel(logging.DEBUG)
-        else:
-            self.console_handler.setLevel(logging.INFO)
+        """动态设置日志级别（仅作用于 wechatauto 自身）"""
+        level = logging.DEBUG if debug else logging.INFO
+        self.logger.setLevel(level)
+        self.console_handler.setLevel(level)
+        if self.file_handler is not None:
+            self.file_handler.setLevel(level)
 
     def _ensure_file_logger(self):
         """确保文件日志处理器被初始化"""
