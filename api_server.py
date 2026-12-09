@@ -277,6 +277,9 @@ _CONSTELLATION_BRIDGE_SHIM = """<script>
     deleteMemory: function (id, cb) {
       fetch(base + '/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: Number(id) }) }).then(function (r) { return r.json(); }).then(function (d) { cb(d); }).catch(function (e) { cb({ ok: false, error: String(e) }); });
     },
+    deleteStar: function (kind, id, cb) {
+      fetch(base + '/delete-star', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: String(kind || ''), id: Number(id) }) }).then(function (r) { return r.json(); }).then(function (d) { cb(d); }).catch(function (e) { cb({ ok: false, error: String(e) }); });
+    },
     toggleFullscreen: function () {
       window.parent.postMessage({ source: 'lianxin-embedded-window', action: 'maximize' }, '*');
       return true;
@@ -4726,7 +4729,7 @@ class LianxinBridge:
         return {"events": get_trace_events(value)}
 
     def memory_constellation_snapshot(self) -> dict:
-        from brain.memory_narrative import list_entity_profiles, list_episodes, list_sagas, list_narrative_events, get_last_narrative_run
+        from brain.memory_narrative import list_entity_profiles, list_episodes, list_sagas, list_stardust_diary, get_last_narrative_run
         from config import get_user_name
         entities = list_entity_profiles(300)
         episodes = list_episodes(300)
@@ -4805,7 +4808,7 @@ class LianxinBridge:
             diagnostics = {}
         return {
             "entities": entities, "episodes": episodes, "sagas": sagas, "facts": facts,
-            "events": list_narrative_events(80), "source_ids": source_ids,
+            "diary": list_stardust_diary(120), "source_ids": source_ids,
             "core": {"user": get_user_name() or "\u4e3b\u4eba", "assistant": assistant_name},
             "model": get_last_narrative_run() or {"status": "\u672a\u8fd0\u884c"},
             "maintenance": maintenance or {"status": "\u672a\u8fd0\u884c", "stats": {}},
@@ -4863,13 +4866,27 @@ class LianxinBridge:
             return {"ok": False, "error": str(exc)}
 
     def memory_constellation_delete(self, raw_id: str) -> dict:
+        """兼容旧接口：只删除一条历史记忆事实。"""
+        return self.memory_constellation_delete_star("fact", raw_id)
+
+    def memory_constellation_delete_star(self, raw_kind: str, raw_id: str) -> dict:
+        """删除星图中的星体。kind 显式区分，避免实体编号与事实编号撞号误删。"""
+        kind = str(raw_kind or "").strip().lower()
         try:
-            fact_id = int(raw_id)
-            if fact_id <= 0:
-                return {"ok": False, "error": "无效的记忆编号"}
-            from brain.graph_memory import delete_fact_by_id
-            ok = delete_fact_by_id(fact_id)
-            return {"ok": ok, "error": "记忆不存在" if not ok else ""}
+            record_id = int(raw_id)
+            if record_id <= 0:
+                return {"ok": False, "error": "无效的星体编号"}
+            if kind == "fact":
+                from brain.graph_memory import delete_fact_by_id
+                ok = delete_fact_by_id(record_id)
+                return {"ok": ok, "error": "记忆不存在" if not ok else ""}
+            if kind not in {"entity", "episode", "saga"}:
+                return {"ok": False, "error": "暂不支持删除该类型星体"}
+            from brain.memory_narrative import delete_narrative_star
+            archived = delete_narrative_star(
+                kind, record_id, reason="用户在星图中删除星体"
+            )
+            return {"ok": bool(archived), "error": "星体不存在" if not archived else ""}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -6969,6 +6986,9 @@ class Handler(BaseHTTPRequestHandler):
                     str(body.get("id", "")), str(body.get("content", ""))))
             if path == "/api/memory-constellation/delete":
                 return self._send(bridge.memory_constellation_delete(str(body.get("id", ""))))
+            if path == "/api/memory-constellation/delete-star":
+                return self._send(bridge.memory_constellation_delete_star(
+                    str(body.get("kind", "")), str(body.get("id", ""))))
             if path == "/api/ripple/simulate":
                 return self._send(bridge.ripple_simulate(str(body.get("scenario", ""))))
             if path == "/api/ripple/restore":

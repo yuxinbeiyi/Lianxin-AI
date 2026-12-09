@@ -17,12 +17,12 @@
     <button id="refresh" class="icon-btn" title="刷新记忆快照">↻</button>
     <button id="stardust" class="icon-btn" title="星尘观测日志">✦</button>
     <button id="model-toggle" class="icon-btn" title="认知模型状态">◉</button>
-    <button id="details-toggle" class="icon-btn" title="星系显示控制">✦</button>
+    <button id="details-toggle" class="icon-btn" title="星系显示控制 / 事件详细内容">✦</button>
     <button id="settings-toggle" class="icon-btn" title="星图设置">⚙</button>
     <button id="fullscreen-toggle" class="icon-btn" title="全屏">⛶</button>
     <button id="labels-toggle" class="icon-btn" title="隐藏/显示星体文字">Aa</button>
   </header>
-  <aside id="galaxy-controls" class="floating-panel galaxy-controls collapsed"><button id="galaxy-controls-close" class="panel-close">×</button><h3>星系显示</h3><div id="galaxy-dots"></div><label class="setting-check"><input id="event-details-check" type="checkbox" checked> 显示事件详细内容</label></aside>
+  <aside id="galaxy-controls" class="floating-panel galaxy-controls collapsed"><button id="galaxy-controls-close" class="panel-close">×</button><h3>星系显示</h3><div id="galaxy-dots"></div></aside>
   <aside id="settings-panel" class="floating-panel settings-panel collapsed"><button id="settings-close" class="panel-close">×</button><h3>星图设置</h3><label>字体大小 <input id="font-size-range" type="range" min="10" max="20" value="12"></label><label class="setting-check"><input id="bridges-check" type="checkbox" checked> 显示星座桥线</label><label class="setting-check"><input id="motion-check" type="checkbox" checked> 启用星体动画</label><label class="setting-check"><input id="parallax-check" type="checkbox" checked> 启用鼠标视差浮动</label><div class="settings-actions"><button id="save-view">保存视图</button><button id="load-view">恢复视图</button><button id="reset-view">重置视图</button></div></aside>
   <aside id="health-panel" class="floating-panel health-panel collapsed"><button id="health-close" class="panel-close">×</button><div id="health-body"></div></aside>
   <aside id="timeline-panel" class="timeline-panel collapsed"><label>从 <input id="time-from" type="date"></label><label>到 <input id="time-to" type="date"></label><button id="time-clear">清除时间筛选</button></aside>
@@ -30,14 +30,13 @@
   <button id="back" class="back-btn" style="display:none">← 返回上层</button>
   <aside id="panel" class="panel hidden"><button id="close" class="panel-close">×</button><div id="panel-content"></div></aside>
   <aside id="dust-panel" class="floating-panel collapsed">
-    <button id="dust-close" class="panel-close">×</button><h3>✦ 星尘观测日志</h3>
-    <div class="filter-row"><input id="dust-query" placeholder="搜索事件、来源或实体"><select id="dust-date"><option value="all">全部日期</option></select></div>
+    <button id="dust-close" class="panel-close">×</button><h3>✦ 星尘日记</h3>
+    <div class="filter-row"><input id="dust-query" placeholder="搜索日记内容…"><select id="dust-date"><option value="all">全部日期</option></select></div>
     <div id="dust-body"></div>
   </aside>
   <aside id="model-panel" class="floating-panel collapsed"><button id="model-close" class="panel-close">×</button><div id="model-body"></div></aside>
   <aside id="legend" class="legend"><b>观测提示</b><span>移动鼠标：星云视差</span><span>滚轮：缩放</span><span>拖动：漫游</span><span>点击星体：查看记忆</span></aside>
   <section id="bottom-dock" class="bottom-dock">
-    <div class="cognition-card"><button id="cognition-open" class="dock-icon">◉</button><div><small>认知模型</small><strong>莲心双星核心</strong></div></div>
     <div class="journal-card"><span class="journal-label">观星手记</span><strong id="journal-title">观星手记</strong><p id="journal-body">点击任意星体查看记忆详情与关联来源</p></div>
   </section>
   <div id="tooltip" class="tooltip"></div>

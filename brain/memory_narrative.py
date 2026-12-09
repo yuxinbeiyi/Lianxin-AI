@@ -399,6 +399,62 @@ def transition_narrative_lifecycle(record_type: str, record_id: int, action: str
     return dict(row) if row else {}
 
 
+def delete_narrative_star(kind: str, record_id: int, *, reason: str = "") -> dict:
+    """Remove a galaxy star from the map without destroying its source evidence.
+
+    Derived records (entity/episode/saga) are archived through their lifecycle fields,
+    so the narrative worker will not simply regenerate them from the same evidence.
+    Related links and dangling id references on active records are deactivated/cleaned.
+    """
+    kind = str(kind or "").strip().lower()
+    if kind not in {"entity", "episode", "saga"}:
+        raise ValueError("unsupported narrative star type")
+    record_id = int(record_id)
+    archived = transition_narrative_lifecycle(
+        kind, record_id, "archive",
+        reason=reason or "用户在星图中删除星体",
+    )
+    if not archived:
+        return {}
+    conn = _get_conn()
+    timestamp = archived.get("valid_to") or _now()
+    # transition_narrative_lifecycle deactivates links where the record is the source;
+    # also deactivate links that point *at* this record.
+    conn.execute(
+        "UPDATE memory_narrative_relations SET status='inactive',valid_to=?,updated_at=? "
+        "WHERE target_type=? AND target_id=?",
+        (timestamp, timestamp, kind, record_id),
+    )
+    conn.execute(
+        "UPDATE memory_narrative_sources SET status='inactive',updated_at=? "
+        "WHERE source_type=? AND source_id=?",
+        (timestamp, kind, record_id),
+    )
+    if kind == "entity":
+        # Drop dangling references from active records only; archived rows keep their history.
+        reference_columns = (
+            ("memory_entity_profiles", "related_entity_ids"),
+            ("memory_episodes", "entity_ids"),
+            ("memory_sagas", "entity_ids"),
+        )
+        for table, column in reference_columns:
+            rows = conn.execute(
+                f"SELECT id,{column} AS links FROM {table} WHERE status='active'"
+            ).fetchall()
+            for row in rows:
+                values = _json(row["links"], [])
+                numeric = [int(value) for value in values if str(value).isdigit()]
+                if record_id not in numeric:
+                    continue
+                cleaned = [value for value in values if not (str(value).isdigit() and int(value) == record_id)]
+                conn.execute(
+                    f"UPDATE {table} SET {column}=?,updated_at=? WHERE id=?",
+                    (json.dumps(cleaned), timestamp, int(row["id"])),
+                )
+    conn.commit()
+    return archived
+
+
 def collect_narrative_candidates(limit: int = 36) -> list[dict]:
     """Return evidence not already incorporated into an active episode."""
     conn = _ensure_tables()
@@ -908,6 +964,106 @@ def list_narrative_events(limit: int = 100, since_id: int = 0) -> list[dict]:
             item["details"] = {}
         result.append(item)
     return result
+
+
+def _diary_stamp(value) -> str:
+    text = str(value or "")
+    if not text:
+        return ""
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return text[:19].replace("T", " ")
+
+
+def _diary_text(value, limit: int = 180) -> str:
+    text = re.sub(r"【记录于\d{4}-\d{2}-\d{2}】\s*$", "", str(value or "")).strip()
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def list_stardust_diary(limit: int = 80) -> list[dict]:
+    """Readable timeline of meaningful memory milestones; quality rescoring is excluded."""
+    limit = max(1, min(200, int(limit)))
+    entries: list[dict] = []
+
+    def add(kind, label, title, text, stamp, entity_type="", target=None):
+        normalized = _diary_stamp(stamp)
+        if not normalized or not str(text or "").strip():
+            return
+        entries.append({
+            "id": f"{kind}:{target[1] if target else normalized}",
+            "kind": kind,
+            "kindLabel": label,
+            "title": _diary_text(title, 70),
+            "text": _diary_text(text),
+            "stamp": normalized,
+            "date": normalized[:10],
+            "time": normalized[11:16],
+            "entity_type": str(entity_type or ""),
+            "target": list(target) if target else None,
+        })
+
+    try:
+        conn = _get_conn()
+        # 新记忆形成
+        for row in conn.execute(
+            "SELECT id, content, category, created_at FROM memory_facts "
+            "WHERE status='active' ORDER BY created_at DESC LIMIT ?", (min(60, limit * 2),)
+        ):
+            add("memory", "新记忆", "记住了一件事", row["content"], row["created_at"],
+                row["category"] or "", ["fact", int(row["id"])])
+
+        # 实体成形
+        for row in conn.execute(
+            "SELECT id, name, entity_type, summary, created_at FROM memory_entity_profiles "
+            "WHERE status='active' ORDER BY created_at DESC LIMIT ?", (min(30, limit),)
+        ):
+            add("entity", "实体成形", f"认识了「{row['name']}」", row["summary"], row["created_at"],
+                row["entity_type"] or "", ["entity", int(row["id"])])
+
+        # 经历成形
+        for row in conn.execute(
+            "SELECT id, title, summary, created_at FROM memory_episodes "
+            "WHERE status='active' ORDER BY created_at DESC LIMIT ?", (min(30, limit),)
+        ):
+            add("episode", "经历成形", f"整理出经历「{row['title']}」", row["summary"], row["created_at"],
+                "event", ["episode", int(row["id"])])
+
+        # 故事生成
+        for row in conn.execute(
+            "SELECT id, title, summary, created_at FROM memory_sagas "
+            "WHERE status='active' ORDER BY created_at DESC LIMIT ?", (min(30, limit),)
+        ):
+            add("saga", "故事生成", f"串起长期故事「{row['title']}」", row["summary"], row["created_at"],
+                "project", ["saga", int(row["id"])])
+
+        # 经历合并：保留合并叙述，丢掉质量分重算等后台噪音
+        for row in conn.execute(
+            "SELECT entity_id, details_json, created_at FROM memory_narrative_events "
+            "WHERE event_type='episode_merged' ORDER BY id DESC LIMIT ?", (min(30, limit),)
+        ):
+            detail = _json(row["details_json"], {})
+            survivor = conn.execute("SELECT title FROM memory_episodes WHERE id=?", (row["entity_id"],)).fetchone()
+            merged = conn.execute("SELECT title FROM memory_episodes WHERE id=?", (detail.get("merged_id"),)).fetchone()
+            if survivor and merged:
+                add("merge", "经历合并", f"把「{merged['title']}」并入了「{survivor['title']}」",
+                    "两段相近的经历合成了一段，来源证据全部保留。", row["created_at"],
+                    "event", ["episode", int(row["entity_id"])])
+
+        # 记忆修正：用户主动纠正过的事实
+        for row in conn.execute(
+            "SELECT entity_id, created_at FROM memory_narrative_events "
+            "WHERE event_type='correction' ORDER BY id DESC LIMIT ?", (min(30, limit),)
+        ):
+            fact = conn.execute("SELECT content, category FROM memory_facts WHERE id=?", (row["entity_id"],)).fetchone()
+            if fact:
+                add("correction", "记忆修正", "修正了一条记忆", fact["content"], row["created_at"],
+                    fact["category"] or "", ["fact", int(row["entity_id"])])
+    except Exception:
+        return []
+
+    entries.sort(key=lambda item: item["stamp"], reverse=True)
+    return entries[:limit]
 
 
 def merge_narrative_duplicates(limit: int = 100) -> dict:
