@@ -459,8 +459,20 @@ class VisionRuntime:
                     self._jpeg = encoded.tobytes()
                 self._frame = frame
                 self._frame_at = time.time()
+            # 同一物理摄像头的帧分发给视频通话观察会话（内部 3 秒节流）。
+            # 失败绝不能影响环境感知主链路，故完全吞掉异常。
+            if ok:
+                self._publish_video_call_frame(self._jpeg)
         except Exception as exc:
             print(f"[视觉运行时] 帧缓存失败: {exc}", flush=True)
+
+    @staticmethod
+    def _publish_video_call_frame(jpeg: bytes) -> None:
+        try:
+            from brain.video_call_vision import get_video_call_session
+            get_video_call_session().ingest_frame(jpeg)
+        except Exception:
+            pass
 
     def _on_status(self, status, generation=None) -> None:
         if generation is not None and generation != self._generation:

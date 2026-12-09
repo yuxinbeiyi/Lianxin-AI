@@ -780,6 +780,7 @@ export const lianxinApi = {
   startVideoCallCamera: () => request<{ sessionId: string; active: boolean }>("/video-call/camera/start", { method: "POST", body: "{}" }),
   stopVideoCallCamera: () => request<{ active: boolean }>("/video-call/camera/stop", { method: "POST", body: "{}" }),
   uploadVideoCallFrame: (sessionId: string, image: string, capturedAt: number) => request<{ accepted: boolean; queued?: boolean; error?: string }>("/video-call/camera/frame", { method: "POST", body: JSON.stringify({ sessionId, image, capturedAt }) }),
+  cameraState: () => request<{ cameraOn: boolean; owners: string[]; vision: Record<string, unknown> }>("/camera/state"),
   toolEvents: (after: number) => request<{ items: ToolActivityEvent[]; latest: number }>(`/tools/events?after=${after}`),
   runtimeState: () => request<ExecutionTaskState>("/runtime/state"),
   runtimeEvents: (after: number) => request<{ items: Array<{ id: number; kind: string; ts: number; threadId?: string; turnId?: string; payload: Record<string, unknown> }>; latest: number; running?: boolean }>(`/runtime/events?after=${after}`),

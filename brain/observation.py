@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Optional
 
@@ -264,6 +265,36 @@ def capture_live_camera_frame(camera_index: int = 0, wait_seconds: int = 5, *,
         return None, ""
     path = capture_camera(camera_index, wait_seconds)
     return path, ("摄像头" if path else "")
+
+
+def analyze_frame_bytes(jpeg_bytes: bytes, source_name: str = "画面") -> str:
+    """共享取帧观察原语：把内存中的 JPEG 字节交给 Qwen，用完立即销毁。
+
+    环境感知（scene_memory）与视频通话（video_call_vision）统一走这里，
+    避免两套各自"写临时文件 → 调 analyze → 删文件"的重复实现。
+    返回的文本可能是以"图片理解失败："开头的失败原因，调用方需自行判断。
+    """
+    raw = bytes(jpeg_bytes or b"")
+    if not raw:
+        return ""
+    fd, path = tempfile.mkstemp(suffix=".jpg")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+        return analyze_observation(path, source_name)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def text_similarity(a: str, b: str) -> float:
+    """共享文本相似度：视频观察与环境感知的去重判定统一使用。"""
+    try:
+        return SequenceMatcher(None, str(a or ""), str(b or "")).ratio()
+    except Exception:
+        return 0.0
 
 
 def analyze_observation(image_path: str, source_name: str = "截图") -> str:

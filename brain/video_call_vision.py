@@ -1,10 +1,14 @@
 """视频通话摄像头的异步观察会话。
 
-设计约束（2026-12-01）：
-- 摄像头画面由前端 getUserMedia 采集，后端只接收定时 JPEG 采样帧；不二次占用摄像头。
-- 分析复用 brain.vision 的全局配置（管理中心 → API key → 环境感知），不另建配置。
-- 有界队列 + 单后台线程，分析失败或超时不阻塞语音聊天。
-- 原始帧分析后立即删除，只保留文本观察记录。
+设计约束（2026-12-09 定稿，2026-12-09 晚更新）：
+- 摄像头由后端 vision_runtime 单一采集源持有，环境感知与视频通话通过
+  api_server 的摄像头租约共用同一路画面。本模块不再要求前端 getUserMedia，
+  帧由 vision_runtime._on_frame 直接内存投递（ingest_frame），零 HTTP 往返。
+- submit_frame 保留为兼容入口（旧前端 data URL 上传），新前端不再使用。
+- 观察能力复用 brain.scene_memory 单例（analyze_frame_bytes + 语义去重 + 窗口），
+  本模块只负责会话生命周期、有界队列与事件分发，不再自建一套 Qwen 分析逻辑。
+- 帧只在内存中传递：解码后立即入队，分析完丢弃，磁盘不落任何图片文件。
+- 单后台线程分析，失败或超时不阻塞语音聊天；原始帧用后即销毁。
 """
 
 from __future__ import annotations
@@ -15,25 +19,14 @@ import queue
 import threading
 import time
 import uuid
-from difflib import SequenceMatcher
-from pathlib import Path
 from typing import Callable
 
-from brain.observation_quality import is_vision_failure
+from brain.observation import text_similarity
 
-_FRAME_ROOT = Path.home() / ".lianxin" / "video_call_frames"
 _FRAME_LIMIT = 1_500_000
 _POLL_TIMEOUT = 0.5
 _SIMILARITY_THRESHOLD = 0.72
-
-
-def _significant_change(new_text: str, old_text: str) -> bool:
-    if not old_text:
-        return False
-    try:
-        return SequenceMatcher(None, new_text, old_text).ratio() < _SIMILARITY_THRESHOLD
-    except Exception:
-        return False
+_FRAME_INTERVAL = 3.0  # 与前端原 3 秒采样一致：后端投帧节流，避免 Qwen 过载
 
 
 class VideoCallVisionSession:
@@ -50,6 +43,7 @@ class VideoCallVisionSession:
         self._latest: dict | None = None
         self._on_event: Callable[[dict], None] | None = None
         self._on_observation: Callable[[dict], None] | None = None
+        self._last_ingest_at = 0.0
 
     def configure(self, on_event=None, on_observation=None) -> None:
         if on_event is not None:
@@ -76,6 +70,7 @@ class VideoCallVisionSession:
             self._camera_on = True
             self._error = ""
             self._latest = None
+            self._last_ingest_at = 0.0
             self._stop.clear()
             while not self._queue.empty():
                 try:
@@ -98,13 +93,44 @@ class VideoCallVisionSession:
             self._worker = None
             while not self._queue.empty():
                 try:
-                    item = self._queue.get_nowait()
+                    self._queue.get_nowait()
                 except queue.Empty:
                     break
-                self._unlink(item.get("path"))
         if was_on:
             self._emit("video.camera", "off")
         return {"active": False, "sessionId": self._session_id}
+
+    def ingest_frame(self, raw: bytes, captured_at=None) -> dict:
+        """接收后端共享摄像头帧（vision_runtime 直投，无 HTTP / base64）。
+
+        以 3 秒为间隔节流：与旧前端采样频率一致，避免把 30fps 的摄像头帧
+        全部灌给 Qwen。仅在会话开启时入队；帧只以内存字节存在，用后即弃。
+        """
+        now = time.time()
+        with self._lock:
+            if not self._camera_on:
+                return {"accepted": False, "error": "摄像头会话已结束"}
+            if not raw or len(raw) > _FRAME_LIMIT:
+                return {"accepted": False, "error": "帧为空或超过大小限制"}
+            if self._last_ingest_at and now - self._last_ingest_at < _FRAME_INTERVAL:
+                return {"accepted": False, "throttled": True}
+            self._last_ingest_at = now
+            try:
+                captured = float(captured_at)
+            except (TypeError, ValueError):
+                captured = now
+            item = {"raw": bytes(raw), "capturedAt": captured}
+            try:
+                self._queue.put_nowait(item)
+                queued = True
+            except queue.Full:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    pass
+                self._queue.put_nowait(item)
+                queued = False
+        return {"accepted": True, "queued": queued, "sessionId": self._session_id}
 
     def submit_frame(self, session_id: str, image: str, captured_at) -> dict:
         with self._lock:
@@ -121,36 +147,23 @@ class VideoCallVisionSession:
                 return {"accepted": False, "error": "帧数据无法解码"}
             if not raw or len(raw) > _FRAME_LIMIT:
                 return {"accepted": False, "error": "帧为空或超过大小限制"}
-            extension = ".jpg" if "jpeg" in header or "jpg" in header else ".png"
-            try:
-                _FRAME_ROOT.mkdir(parents=True, exist_ok=True)
-                path = _FRAME_ROOT / f"frame-{uuid.uuid4().hex}{extension}"
-                path.write_bytes(raw)
-            except Exception as exc:
-                return {"accepted": False, "error": f"帧无法保存：{exc}"}
             try:
                 captured = float(captured_at)
             except (TypeError, ValueError):
                 captured = time.time()
-            item = {"path": str(path), "capturedAt": captured}
+            # 帧只以内存字节入队，不写磁盘；环境感知共用同一条分析链路。
+            item = {"raw": raw, "capturedAt": captured}
             try:
                 self._queue.put_nowait(item)
                 queued = True
             except queue.Full:
-                stale = self._queue.get_nowait()
-                self._unlink(stale.get("path"))
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    pass
                 self._queue.put_nowait(item)
                 queued = False
         return {"accepted": True, "queued": queued, "sessionId": self._session_id}
-
-    @staticmethod
-    def _unlink(path) -> None:
-        if not path:
-            return
-        try:
-            Path(str(path)).unlink(missing_ok=True)
-        except Exception:
-            pass
 
     def _run(self) -> None:
         while not self._stop.wait(_POLL_TIMEOUT):
@@ -162,8 +175,6 @@ class VideoCallVisionSession:
                 self._analyze(item)
             except Exception as exc:
                 self._set_error(f"视觉分析异常：{exc}")
-            finally:
-                self._unlink(item.get("path"))
 
     def _set_error(self, message: str) -> None:
         with self._lock:
@@ -171,15 +182,19 @@ class VideoCallVisionSession:
         self._emit("video.observation", "error", error=self._error)
 
     def _analyze(self, item: dict) -> None:
-        from brain.observation import analyze_observation
-        from brain import observation_store
+        # 复用环境感知单例：同一 analyze_frame_bytes + 语义去重 + 窗口逻辑。
+        from brain.scene_memory import get_scene_memory
 
-        text = str(analyze_observation(str(item.get("path") or ""), "视频通话摄像头") or "").strip()
+        result = get_scene_memory().observe_external_frame(
+            bytes(item.get("raw") or b""), "视频通话摄像头"
+        )
+        if not result.get("ok"):
+            self._set_error(str(result.get("error") or "视觉分析失败")[:400])
+            return
+
+        text = str(result.get("text") or "").strip()
         if not text:
             self._set_error("视觉模型未返回观察内容")
-            return
-        if is_vision_failure(text):
-            self._set_error(text[:400])
             return
 
         with self._lock:
@@ -196,20 +211,13 @@ class VideoCallVisionSession:
             self._latest = observation
             self._error = ""
 
-        try:
-            observation_store.add(
-                observation["text"],
-                tags=["video_call"],
-                chain_id=self._session_id,
-            )
-        except Exception:
-            pass
         self._emit(
             "video.observation", "ok",
             content=observation["text"],
             ts=observation["ts"],
         )
-        if _significant_change(observation["text"], (previous or {}).get("text", "")):
+        old_text = (previous or {}).get("text", "")
+        if text_similarity(observation["text"], old_text) < _SIMILARITY_THRESHOLD:
             callback = self._on_observation
             if callback is not None:
                 try:

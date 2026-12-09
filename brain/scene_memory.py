@@ -256,71 +256,34 @@ class SceneMemoryRuntime:
         if frame is None:
             return
 
-        # 2) 帧落临时文件供 describe_image 使用，用完即删（不落盘留存）
-        import os
-        import tempfile
+        # 2) 复用共享取帧观察原语：帧编码为 JPEG 字节 → 内存观察 → 用完即销毁。
+        #    与视频通话共用同一入口，避免两套临时文件/分析逻辑重复实现。
         import cv2
+        from brain.observation import analyze_frame_bytes
+        from brain.observation_quality import is_vision_failure
 
-        tmp_path = ""
-        try:
-            fd, tmp_path = tempfile.mkstemp(suffix=".jpg")
-            os.close(fd)
-            if not cv2.imwrite(tmp_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80]):
-                raise RuntimeError("关键帧编码失败")
-
-            from brain.observation import analyze_observation
-            from brain.observation_quality import is_vision_failure
-
-            raw = analyze_observation(tmp_path, "环境感知") or ""
-            if is_vision_failure(raw):
-                with self._lock:
-                    if generation == self._generation:
-                        self._error = str(raw)[:200]
-                        self._append_event("scene.memory", "vision_error", message=self._error[:120])
-                return
-            text = " ".join(str(raw).split())
-            if not text or _is_noise(text):
-                return
-        finally:
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+        ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        if not ok:
+            raise RuntimeError("关键帧编码失败")
+        raw = analyze_frame_bytes(encoded.tobytes(), "环境感知") or ""
+        if is_vision_failure(raw):
+            with self._lock:
+                if generation == self._generation:
+                    self._error = str(raw)[:200]
+                    self._append_event("scene.memory", "vision_error", message=self._error[:120])
+            return
+        text = " ".join(str(raw).split())
+        if not text or _is_noise(text):
+            return
 
         with self._lock:
             if generation != self._generation or not self._enabled:
                 return
-            now = time.time()
-            tags = _semantic_tags(text)
-
-            # 3) 语义去重：同标签且高相似的事实不进窗口，但刷新时间
-            duplicate = False
-            for item in self._frames:
-                if set(item["tags"]) & set(tags) and _similarity(item["text"], text) > 0.8:
-                    duplicate = True
-                    item["timestamp"] = now
-                    break
-
-            salience = self._salience(text, tags, duplicate)
-            if not duplicate:
-                self._frames.append({
-                    "id": f"{int(now * 1000)}",
-                    "text": text[:400],
-                    "tags": tags,
-                    "salience": salience,
-                    "timestamp": now,
-                })
-                self._append_event("scene.observation", "added", message=text[:160], tags=tags)
-
-            # 4) 窗口过期清理：90 秒
-            cutoff = now - self._window_seconds
-            while self._frames and self._frames[0]["timestamp"] < cutoff:
-                self._frames.popleft()
-
-            # 5) 拼装提示词（不额外调用 Qwen）
-            self._rebuild_prompt_locked(now)
-            self._error = ""
+            observation = self._record_observation_locked(text, "环境感知")
+            now = observation["timestamp"]
+            tags = observation["tags"]
+            salience = observation["salience"]
+            duplicate = observation["duplicate"]
 
             # 6) 主动发言判定：阈值 + 冷却 + 主题冷却 + 相似度
             should_speak = self._should_speak_locked(now, text, tags, salience, duplicate)
@@ -337,6 +300,67 @@ class SceneMemoryRuntime:
                 on_speak(text)
             except Exception as exc:
                 print(f"[情景记忆] 主动发言回调失败: {exc}", flush=True)
+
+    def observe_external_frame(self, jpeg_bytes: bytes, source: str = "视频通话摄像头") -> dict:
+        """共享观察入口：外部帧源（视频通话）与环境感知走同一套分析与窗口逻辑。
+
+        不要求 _enabled —— 视频通话有自己的独立开关；但观察/去重/窗口/提示词
+        全部复用本单例，消除 video_call_vision 里重复的一套分析实现。
+        返回 {"ok": bool, "text": str, "observation": dict|None, "error": str}。
+        """
+        from brain.observation import analyze_frame_bytes
+        from brain.observation_quality import is_vision_failure
+
+        raw = analyze_frame_bytes(jpeg_bytes, source) or ""
+        if is_vision_failure(raw):
+            return {"ok": False, "error": str(raw)[:400]}
+        text = " ".join(str(raw).split())
+        if not text or _is_noise(text):
+            return {"ok": False, "error": "画面无有效变化"}
+        with self._lock:
+            observation = self._record_observation_locked(text, source)
+        return {"ok": True, "text": text, "observation": observation}
+
+    def _record_observation_locked(self, text: str, source: str) -> dict:
+        """持锁写入一条观察：语义去重 + 窗口过期 + 提示词重拼。两条帧源共用。"""
+        now = time.time()
+        tags = _semantic_tags(text)
+
+        duplicate = False
+        for item in self._frames:
+            if set(item["tags"]) & set(tags) and _similarity(item["text"], text) > 0.8:
+                duplicate = True
+                item["timestamp"] = now
+                break
+
+        salience = self._salience(text, tags, duplicate)
+        observation = {
+            "id": f"{int(now * 1000)}",
+            "text": text[:400],
+            "tags": tags,
+            "salience": salience,
+            "timestamp": now,
+            "duplicate": duplicate,
+            "source": source,
+        }
+        if not duplicate:
+            self._frames.append({
+                "id": observation["id"],
+                "text": observation["text"],
+                "tags": tags,
+                "salience": salience,
+                "timestamp": now,
+                "source": source,
+            })
+            self._append_event("scene.observation", "added", message=text[:160], tags=tags, source=source)
+
+        cutoff = now - self._window_seconds
+        while self._frames and self._frames[0]["timestamp"] < cutoff:
+            self._frames.popleft()
+
+        self._rebuild_prompt_locked(now)
+        self._error = ""
+        return observation
 
     def _salience(self, text: str, tags: list[str], duplicate: bool) -> float:
         """启发式显著性：新事实 + 人物/手势相关 + 信息量，给 0~1 分。"""
@@ -379,6 +403,10 @@ class SceneMemoryRuntime:
             return
         lines = []
         for item in self._frames:
+            # 视频通话来源的画面由 _video_call_context_block 单独注入，
+            # 不重复进入环境感知提示词；两路共享窗口/去重，但各自独立呈现。
+            if item.get("source") == "视频通话摄像头":
+                continue
             age = max(0, int(now - item["timestamp"]))
             prefix = f"[{age}秒前]" if age >= 15 else ""
             tag_text = "/".join(item["tags"]) if item["tags"] else "画面"

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, CameraOff, LoaderCircle, Mic, MicOff, PhoneOff, Volume2, VolumeX, X } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
 import { lianxinApi } from "../services/lianxinApi";
 
 type VoiceEvent = {
@@ -15,7 +14,8 @@ type VoiceEvent = {
 };
 
 const API = "http://127.0.0.1:8766/api/video-call/assets/";
-const FRAME_INTERVAL_MS = 3000;
+// 摄像头画面复用环境感知的后端单一采集源；前端不再 getUserMedia。
+const VISION_FRAME_URL = "http://127.0.0.1:8766/api/vision/frame";
 const states: Record<string, string> = {
   CONNECTING: "莲心等待中…", LISTENING: "可以直接说话", PROCESSING: "莲心思考中…",
   SPEAKING: "莲心正在说话", USER_SPEAKING: "莲心倾听中…", ERROR: "语音识别暂不可用",
@@ -44,9 +44,8 @@ export function VideoCallPanel({ onClose, userAvatar }: { onClose: () => void; u
   const [observation, setObservation] = useState("");
 
   const mediaRef = useRef<HTMLVideoElement>(null);
-  const previewRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const frameTimerRef = useRef<number | null>(null);
+  // 预览改为后端 MJPEG 帧流（与环境感知同源），无需前端 MediaStream。
+  const [previewTick, setPreviewTick] = useState(0);
   const sessionRef = useRef("");
   const mountedRef = useRef(true);
   // sttStatus 查询成功过就不再用历史事件覆盖，避免旧 error 事件把新状态改回去。
@@ -90,29 +89,7 @@ export function VideoCallPanel({ onClose, userAvatar }: { onClose: () => void; u
     await startVoice();
   }, [startVoice]);
 
-  const captureFrame = useCallback(() => {
-    const preview = previewRef.current;
-    const sessionId = sessionRef.current;
-    if (!preview || !sessionId || !preview.videoWidth || preview.readyState < 2) return;
-    const canvas = document.createElement("canvas");
-    canvas.width = 640;
-    canvas.height = Math.max(1, Math.round((preview.videoHeight || 480) * 640 / preview.videoWidth));
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    context.drawImage(preview, 0, 0, canvas.width, canvas.height);
-    const image = canvas.toDataURL("image/jpeg", 0.7);
-    void lianxinApi.uploadVideoCallFrame(sessionId, image, Date.now()).catch(() => undefined);
-  }, []);
-
   const stopCamera = useCallback(() => {
-    if (frameTimerRef.current !== null) {
-      window.clearInterval(frameTimerRef.current);
-      frameTimerRef.current = null;
-    }
-    const stream = streamRef.current;
-    streamRef.current = null;
-    if (stream) stream.getTracks().forEach((track) => track.stop());
-    if (previewRef.current) previewRef.current.srcObject = null;
     const sessionId = sessionRef.current;
     sessionRef.current = "";
     if (sessionId) void lianxinApi.stopVideoCallCamera().catch(() => undefined);
@@ -127,35 +104,23 @@ export function VideoCallPanel({ onClose, userAvatar }: { onClose: () => void; u
     setCameraBusy(true);
     setCameraError("");
     try {
-      // WebView2 默认拒绝摄像头权限，必须在 getUserMedia 之前注册放行回调。
-      try { await invoke("allow_camera_permission"); } catch { /* 浏览器预览环境忽略 */ }
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error("当前环境不支持摄像头");
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
+      // 不再调用 getUserMedia：后端 camera_acquire("video-call") 会拉起或复用
+      // 环境感知的单一摄像头采集源，帧由 vision_runtime 直接投递给观察会话。
+      const session = await lianxinApi.startVideoCallCamera();
       if (!mountedRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
+        void lianxinApi.stopVideoCallCamera().catch(() => undefined);
         return;
       }
-      streamRef.current = stream;
-      const session = await lianxinApi.startVideoCallCamera();
       sessionRef.current = session.sessionId;
-      const preview = previewRef.current;
-      if (preview) {
-        preview.srcObject = stream;
-        await preview.play().catch(() => undefined);
-      }
       setCameraOn(true);
-      if (frameTimerRef.current !== null) window.clearInterval(frameTimerRef.current);
-      frameTimerRef.current = window.setInterval(() => { void captureFrame(); }, FRAME_INTERVAL_MS);
-      void captureFrame();
+      // 刷新 <img> key，确保重新订阅 MJPEG 流（避免复用旧连接缓存）。
+      setPreviewTick((value) => value + 1);
     } catch (exc) {
       setCameraError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setCameraBusy(false);
     }
-  }, [captureFrame]);
+  }, []);
 
   useEffect(() => {
     let cursor: number | null = null;
@@ -225,9 +190,9 @@ export function VideoCallPanel({ onClose, userAvatar }: { onClose: () => void; u
       }
     };
     const initialize = async () => {
-      void lianxinApi.videoCallSession()
-        .then((session) => { if (session.cameraOn) void lianxinApi.stopVideoCallCamera().catch(() => undefined); })
-        .catch(() => undefined);
+      // 不在初始化时主动停摄像头会话：后端会话是前端摄像头状态的镜像，
+      // 真正的启停只由用户点击驱动。初始化停一次会在 StrictMode 二次挂载时
+      // 干扰刚开启的会话，是"亮一下又关"的叠加因素。
       try {
         const status = await lianxinApi.voiceStatus();
         if (disposed) return;
@@ -278,10 +243,17 @@ export function VideoCallPanel({ onClose, userAvatar }: { onClose: () => void; u
     return () => window.clearInterval(timer);
   }, [active, state]);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    stopCamera();
-    void lianxinApi.stopVoice().catch(() => undefined);
+  // StrictMode 下 effect 会经历 mount → cleanup → mount 两轮。
+  // 过去这里只有 cleanup（把 mountedRef 永久置 false），二次 mount 后没有复位，
+  // startCamera 拿到流后会误判组件已卸载而立即 stop，表现就是摄像头亮一下就灭。
+  // setup/cleanup 必须成对：setup 复位为 true，cleanup 才置 false。
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopCamera();
+      void lianxinApi.stopVoice().catch(() => undefined);
+    };
   }, [stopCamera]);
 
   const toggle = () => {
@@ -348,13 +320,30 @@ export function VideoCallPanel({ onClose, userAvatar }: { onClose: () => void; u
             <em>{states[state] || state}</em>
           </div>
           <div className="video-call-user">
-            <div
-              className="video-call-user-image"
-              style={cameraOn ? undefined : {
-                backgroundImage: userAvatar ? `url(${userAvatar})` : `url(${asset("user-avatar.jpg")})`,
-              }}
-            />
-            <video ref={previewRef} className="video-call-camera-preview" style={{ display: cameraOn ? "block" : "none" }} autoPlay muted playsInline />
+            {!cameraOn && (
+              <div
+                className="video-call-user-image"
+                style={{
+                  backgroundImage: userAvatar ? `url(${userAvatar})` : `url(${asset("user-avatar.jpg")})`,
+                }}
+              />
+            )}
+            {cameraOn && (
+              <img
+                key={previewTick}
+                className="video-call-camera-preview"
+                src={`${VISION_FRAME_URL}?t=${previewTick}`}
+                alt="实时摄像头画面"
+                onError={() => {
+                  // 后端帧流可能正在加载模型，短暂失败后重试订阅。
+                  if (cameraOn && mountedRef.current) {
+                    window.setTimeout(() => {
+                      if (mountedRef.current) setPreviewTick((value) => value + 1);
+                    }, 1500);
+                  }
+                }}
+              />
+            )}
             <span>{wave ? (state === "SPEAKING" ? "🔊 莲心 · 正在说话" : "🎙 用户 · 正在说话") : (cameraOn ? "🎙 用户 · 摄像头已开启" : "🎙 用户 · 仅语音")}</span>
             <button
               className={`video-call-camera-toggle ${cameraOn ? "is-on" : ""}`}
