@@ -2234,6 +2234,7 @@ export function App() {
   const ttsNoticeIdRef = useRef(0);
   const [silentMode, setSilentMode] = useState(false);
   const streamingOutputRef = useRef(true);
+  const segmentedOutputRef = useRef(true);
   const segmentPauseRef = useRef({ min: 0.45, max: 1.1 });
   const [segmentPlans, setSegmentPlans] = useState<Record<string, string[]>>({});
   const [segmentShown, setSegmentShown] = useState<Record<string, number>>({});
@@ -2363,6 +2364,8 @@ export function App() {
       void lianxinApi.status().then((status) => {
         if (typeof status.streamingOutput === "boolean")
           streamingOutputRef.current = status.streamingOutput;
+        if (typeof status.segmentedOutput === "boolean")
+          segmentedOutputRef.current = status.segmentedOutput;
         const request = Number(status.petOpenRequest || 0);
         if (request > petOpenRequestRef.current) {
           petOpenRequestRef.current = request;
@@ -2837,6 +2840,7 @@ export function App() {
   };
 
   const buildSegmentPlan = (value: string, userPrompt: string) => {
+    if (!segmentedOutputRef.current) return null;
     const text = (value || "").trim();
     if (!text || !shouldSendAsConversation(text, userPrompt)) return null;
     const parts = splitConversationText(text);
@@ -2874,6 +2878,7 @@ export function App() {
 
   const segmentBubblesFor = (message: Message): string[] => {
     const content = message.content ?? "";
+    if (!segmentedOutputRef.current) return [content];
     if (message.role !== "assistant") return [content];
     if (message.kind && message.kind !== "text") return [content];
     if (message.imageUrl || message.attachments?.length) return [content];
@@ -3041,7 +3046,8 @@ export function App() {
                 await sleep(25);
                 continue;
               }
-              const canSegment = shouldSendAsConversation(streamText, text);
+              const canSegment = segmentedOutputRef.current &&
+                shouldSendAsConversation(streamText, text);
               const boundary = canSegment
                 ? nextSentenceEnd(streamText, renderCursor)
                 : -1;
@@ -3080,7 +3086,7 @@ export function App() {
       });
     };
     const finalizeStream = (finalText: string) => {
-      if (!useStreaming) return;
+      if (!useStreaming || !segmentedOutputRef.current) return;
       const key = segmentKeyOf(finalText);
       const shown = displayedSegments
         .map((item) => normalizeSegmentText(item))

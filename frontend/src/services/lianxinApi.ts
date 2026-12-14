@@ -737,7 +737,7 @@ export const lianxinApi = {
   petEvents: (after = 0) => request<{ items: PetEvent[]; latest: number }>(`/pet/events?after=${after}`),
   petChat: (message: string) => request<PetChatResult>("/chat/message", { method: "POST", body: JSON.stringify({ message }) }),
   executionNotices: (after: number, sessionId?: number) => request<{ items: ExecutionNotice[]; latest: number }>(`/execution-status/events?after=${after}${sessionId ? `&sessionId=${sessionId}` : ""}`),
-  status: () => request<{ online: boolean; sessionId: number; busy: boolean; streamingOutput?: boolean; petOpenRequest?: number }>("/app/status"),
+  status: () => request<{ online: boolean; sessionId: number; busy: boolean; streamingOutput?: boolean; segmentedOutput?: boolean; petOpenRequest?: number }>("/app/status"),
   dataTideState: () => request<DataTideState>("/data-tide/state"),
   cancelChat: () => request<{ cancelled: boolean }>("/chat/cancel", { method: "POST", body: "{}" }),
   sessions: (keyword = "") => request<{ items: Array<{ id: number; title?: string; updated_at?: string; summary?: string; is_pinned?: number }> }>(`/conversations${keyword ? `?q=${encodeURIComponent(keyword)}` : ""}`),

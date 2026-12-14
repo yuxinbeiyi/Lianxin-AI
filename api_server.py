@@ -1049,6 +1049,7 @@ class LianxinBridge:
             "busy": self._busy,
             "source": "python-core",
             "streamingOutput": bool(getattr(agent, "_stream_output", True)),
+            "segmentedOutput": bool(getattr(agent, "_desktop_segmented_output", True)),
             "petOpenRequest": pet_open_request,
         }
 

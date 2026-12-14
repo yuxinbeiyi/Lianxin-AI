@@ -671,6 +671,7 @@ class AgentCore:
         # 聊天思考模式由 API Key 配置统一控制；模型不支持时会在调用时自动回退。
         self._enable_thinking = bool(cfg.get("enable_thinking", False))
         self._stream_output = bool(cfg.get("streaming_output", True))
+        self._desktop_segmented_output = bool(cfg.get("desktop_segmented_output", True))
         if not hasattr(self, "_thinking_support"):
             self._thinking_support: dict[str, bool] = {}
         if previous_local is not None and previous_local != self._use_local and hasattr(self, "_system_prompt"):

@@ -18,6 +18,9 @@ _DEEPSEEK_DEFAULTS = {
     "enable_thinking": False,
     # 主界面流式输出：默认开启，回复边生成边显示为气泡；关闭时等完整回复再显示。
     "streaming_output": True,
+    # 桌面端分段发送：默认开启，回复按句子边界切成多个气泡逐段显示；
+    # 关闭后无论流式是否开启，回复都作为单条气泡一次性显示（与社交端 segmented_reply_enabled 独立）。
+    "desktop_segmented_output": True,
     "api_format": "openai",  # "openai" | "anthropic" — LiteLLM 统一网关的 API 格式
     "provider":   "deepseek",  # "deepseek" | "agnes" | "local" — 当前使用的 AI 提供商
     # 本地模型 (Ollama) 配置

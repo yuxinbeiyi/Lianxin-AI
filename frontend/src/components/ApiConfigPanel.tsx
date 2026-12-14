@@ -240,7 +240,10 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
               {toggle("deepseek", "enable_thinking", "启用思考模式", "影响主聊天、主动消息与后台日记等共用这条聊天线路的请求；保存并应用后立即生效。")}
             </Card>
             <Card title="主界面流式输出" hint="开启后主界面边生成边显示回复；关闭时等模型生成完整回复后再显示。">
-              {toggle("deepseek", "streaming_output", "启用流式输出", "与分段发送叠加：按句子边界逐段冒出气泡，未完成的句子实时逐字更新。")}
+              {toggle("deepseek", "streaming_output", "启用流式输出", "开启后回复逐字生成显示，配合下方分段开关按句逐段冒出气泡；关闭则等完整回复再显示。")}
+            </Card>
+            <Card title="桌面分段发送" hint="控制桌面主界面是否把回复按句子切成多个气泡逐段显示；与社交平台（QQ / 微信）的分段发送相互独立。">
+              {toggle("deepseek", "desktop_segmented_output", "启用分段发送", "开启时按句子边界逐段冒出气泡，段间按全局设置停顿；关闭后无论流式是否开启，回复都作为单条气泡一次性显示。保存并应用后立即生效。")}
             </Card>
           </>}
           {active === "qq_bridge" && <Card title="NapCat QQ 桥接" hint="先在 NapCat 中启用 OneBot WebSocket。独立 QQ 设置页的语音、分段、时序与令牌不会被此处覆盖。">{field("qq_bridge", "qq_account", "机器人 QQ 号")}{field("qq_bridge", "ws_url", "WebSocket 地址")}{field("qq_bridge", "owner_qq", "主人 QQ 号")}{field("qq_bridge", "owner_name", "主人的称呼")}{toggle("qq_bridge", "enabled", "程序启动时自动连接 QQ", "保存后更新桥接参数；不会因测试而自动连接。")}</Card>}
