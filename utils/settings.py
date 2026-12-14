@@ -28,6 +28,7 @@ _DEFAULT_SETTINGS = {
     "galgame_auto_show_dialog": True,    # 桌宠收到莲心消息时自动显示对话框
     "galgame_face_delegate": "cpu",      # Live2D 摄像头面部推理后端："cpu" / "gpu"
     "galgame_face_mimic_gain": 150,      # Live2D 摄像头模仿幅度（%，50~300）
+    "galgame_live2d_tracking_range": 420,  # Live2D 鼠标追踪距离（窗口外可扩展像素，0~3000；420=原默认值）
     "galgame_live2d_bubbles": True,      # Live2D 头顶符号气泡：随动作/情绪自动显示
     "galgame_live2d_chat_feedback": True,  # Live2D 对话时表情反馈：按话题触发脸红/害羞
     "galgame_action_triggers": {         # Galgame 行为动作触发：事件 → 动画状态
@@ -260,6 +261,19 @@ class SettingsManager:
     @galgame_face_mimic_gain.setter
     def galgame_face_mimic_gain(self, val: int):
         self._settings["galgame_face_mimic_gain"] = max(50, min(300, int(val)))
+        self.save()
+
+    @property
+    def galgame_live2d_tracking_range(self) -> int:
+        try:
+            value = int(self._settings.get("galgame_live2d_tracking_range", 420))
+        except (TypeError, ValueError):
+            value = 420
+        return max(0, min(3000, value))
+
+    @galgame_live2d_tracking_range.setter
+    def galgame_live2d_tracking_range(self, val: int):
+        self._settings["galgame_live2d_tracking_range"] = max(0, min(3000, int(val)))
         self.save()
 
     @property

@@ -55,6 +55,7 @@ _PET_SETTINGS_FIELDS = {
     "autoShowDialog": "galgame_auto_show_dialog",
     "faceDelegate": "galgame_face_delegate",
     "faceMimicGain": "galgame_face_mimic_gain",
+    "live2dTrackingRange": "galgame_live2d_tracking_range",
     "live2dBubbles": "galgame_live2d_bubbles",
     "live2dChatFeedback": "galgame_live2d_chat_feedback",
 }
@@ -62,7 +63,7 @@ _PET_SETTINGS_INT_RANGES = {
     "fontSize": (8, 24), "typingSpeed": (5, 200),
     "panelWidth": (240, 900), "panelHeight": (200, 900),
     "panelOpacity": (30, 100), "spriteScale": (50, 300),
-    "faceMimicGain": (50, 300),
+    "faceMimicGain": (50, 300), "live2dTrackingRange": (0, 3000),
 }
 _PET_SETTINGS_BOOLS = ("fontBold", "speakingBounce", "autoShowDialog", "live2dBubbles", "live2dChatFeedback")
 _PET_SETTINGS_DELEGATES = ("faceDelegate",)
@@ -2484,7 +2485,11 @@ class LianxinBridge:
                         t_sec = float(ln.get("time"))
                     except (TypeError, ValueError):
                         t_sec = 0.0
-                    lyrics.append({"time": t_sec, "text": txt})
+                    entry = {"time": t_sec, "text": txt}
+                    translation = str(ln.get("translation") or "").strip()
+                    if translation and translation != txt:
+                        entry["translation"] = translation
+                    lyrics.append(entry)
                 lyrics.sort(key=lambda x: x["time"])
             style = str(listening.get("style") or "") if isinstance(listening, dict) else ""
             queue_info = {"queue": [], "index": -1, "mode": "sequence"}
@@ -3235,6 +3240,10 @@ class LianxinBridge:
         with self._music_watcher_lock:
             events = [event for event in self._music_events if int(event["id"]) > int(after)]
         return {"items": events, "latest": events[-1]["id"] if events else int(after)}
+
+    def music_feedbacks(self, limit: int = 3) -> dict:
+        """最近 N 条听歌反馈（持久化历史，供面板展示）。"""
+        return {"items": self.music_service.recent_feedbacks(limit)}
 
     def music_feedback_settings(self) -> dict:
         scheduler = self.get_proactive_scheduler()
@@ -6492,6 +6501,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/music/events":
                 query = parse_qs(urlparse(self.path).query)
                 return self._send(bridge.music_events(int((query.get("after") or [0])[0])))
+            if path == "/api/music/feedbacks":
+                query = parse_qs(urlparse(self.path).query)
+                return self._send(bridge.music_feedbacks(int((query.get("limit") or [3])[0])))
             if path == "/api/music/feedback-settings":
                 return self._send(bridge.music_feedback_settings())
             if path == "/api/music/settings":

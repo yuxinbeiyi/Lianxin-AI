@@ -6,7 +6,7 @@ import "../styles/pet-settings.css";
 
 const DEFAULTS: PetSettingsValues = {
   fontSize: 12, fontBold: false, typingSpeed: 40, panelWidth: 360, panelHeight: 300,
-  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150, live2dBubbles: true, live2dChatFeedback: true,
+  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150, live2dTrackingRange: 420, live2dBubbles: true, live2dChatFeedback: true,
 };
 
 function Card({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -17,6 +17,9 @@ function Toggle({ label, checked, onChange }: { label: string; checked: boolean;
 }
 function NumberField({ label, value, min, max, unit, onChange }: { label: string; value: number; min: number; max: number; unit: string; onChange: (value: number) => void }) {
   return <label className="global-settings-field"><span>{label}</span><input type="number" min={min} max={max} value={value} aria-label={label} onChange={(event) => onChange(Math.max(min, Math.min(max, Number(event.target.value) || min)))} /><b>{unit}</b></label>;
+}
+function SliderField({ label, value, min, max, step, unit, onChange }: { label: string; value: number; min: number; max: number; step: number; unit: string; onChange: (value: number) => void }) {
+  return <label className="global-settings-field"><span>{label}</span><input type="range" min={min} max={max} step={step} value={value} aria-label={label} onChange={(event) => onChange(Math.max(min, Math.min(max, Number(event.target.value) || min)))} /><b>{value}{unit}</b></label>;
 }
 
 export function PetSettingsPanel({ onClose }: { onClose: () => void }) {
@@ -32,7 +35,7 @@ export function PetSettingsPanel({ onClose }: { onClose: () => void }) {
     void lianxinApi.petSettings().then((result) => {
       if (!live) return;
       setState(result);
-      setValues(result.values);
+      setValues({ ...DEFAULTS, ...result.values });
       setTriggers(result.triggers);
       setNotice("桌宠设置已载入");
     }).catch((cause) => {
@@ -96,6 +99,9 @@ export function PetSettingsPanel({ onClose }: { onClose: () => void }) {
               </select>
             </label>
             <NumberField label="模仿幅度" value={values.faceMimicGain} min={50} max={300} unit="%" onChange={(value) => patch("faceMimicGain", value)} />
+          </Card>
+          <Card title="Live2D 鼠标追踪" hint="数值表示窗口边缘向外仍会注视鼠标的像素距离；越大追踪范围越广。默认 420px 为原有行为，设为 0 则只在窗口内追踪。保存后立即生效。">
+            <SliderField label="鼠标追踪距离" value={values.live2dTrackingRange} min={0} max={3000} step={20} unit="px" onChange={(value) => patch("live2dTrackingRange", value)} />
           </Card>
           <Card title="Live2D 头顶气泡" hint="控制莲心头顶的符号气泡：随动作/聊天情绪自动浮现，也可在右键菜单里手动点选。关闭后气泡立即隐藏。">
             <Toggle label="启用 Live2D 气泡表情" checked={values.live2dBubbles} onChange={(value) => patch("live2dBubbles", value)} />

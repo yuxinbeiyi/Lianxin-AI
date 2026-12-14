@@ -216,6 +216,13 @@ class MusicService:
     def stats_store(self) -> MusicStats:
         return self._stats
 
+    def recent_feedbacks(self, limit: int = 3) -> list[dict]:
+        """最近 N 条听歌反馈（只读，持久化在事件库，重启后仍可读取）。"""
+        try:
+            return self._stats.recent_feedbacks(limit)
+        except Exception:
+            return []
+
     def register_local_backend(self, backend: Any) -> None:
         """Register the legacy/local player without coupling this service to Qt."""
         self._local_backend = backend

@@ -3,7 +3,7 @@ import { Compass, Disc3, ExternalLink, ListMusic, Pause, Play, Power, Repeat, Re
 import { lianxinApi, type MusicFeedbackSettings } from "../services/lianxinApi";
 
 type MusicTrack = { id?: string; title?: string; artist?: string; duration?: number; index?: number; coverUrl?: string };
-type LyricLine = { time?: number; text?: string };
+type LyricLine = { time?: number; text?: string; translation?: string };
 type MusicState = {
   active?: boolean; playing?: boolean; paused?: boolean; name?: string; artist?: string; album?: string;
   coverUrl?: string; progress?: number; duration?: number; volume?: number; mode?: string; current_index?: number;
@@ -16,6 +16,7 @@ type SpaceSettingsData = {
   settings: { wallpaper: string; wallpaper_opacity: number; content_mask_opacity: number; fit: string };
 };
 type FeedbackSettings = MusicFeedbackSettings;
+type FeedbackItem = { id: number; content: string; track: string; trackId: string; createdAt: string; status: string };
 type MusicStatsTrack = { source?: string; track_id?: string; name?: string; artist?: string; seconds?: number; play_count?: number; last_played?: string };
 type MusicStats = {
   total_seconds: number; total_hours: number;
@@ -26,11 +27,18 @@ type MusicStats = {
 type UserPlaylist = { id: string; name: string; trackCount?: number; creator?: string; coverUrl?: string };
 type PlaylistDetail = { id: string; name: string; creator?: string; trackCount?: number; tracks?: Array<{ id: string; name?: string; artist?: string; album?: string; durationMs?: number; coverUrl?: string }> };
 
+type LyricMode = "original" | "translated" | "both";
+const LYRIC_MODES: Array<{ key: LyricMode; label: string }> = [
+  { key: "original", label: "原文" },
+  { key: "translated", label: "中文" },
+  { key: "both", label: "双语" },
+];
+
 const LYRIC_DEPTH = [
   { opacity: 1, scale: 1, blur: 0 },
-  { opacity: 0.62, scale: 0.97, blur: 0 },
-  { opacity: 0.42, scale: 0.93, blur: 0.8 },
-  { opacity: 0.26, scale: 0.9, blur: 1.6 },
+  { opacity: 0.78, scale: 0.98, blur: 0 },
+  { opacity: 0.62, scale: 0.96, blur: 0 },
+  { opacity: 0.48, scale: 0.94, blur: 0 },
 ];
 
 function fmt(sec?: number): string {
@@ -60,11 +68,18 @@ const MUSIC_SOURCE_LABEL: Record<string, string> = { netease: "网易云", local
 
 const API_ORIGIN = "http://127.0.0.1:8766";
 const MUSIC_EVENT_CURSOR_KEY = "lianxin.musicEventsCursor";
+const LYRIC_MODE_KEY = "lianxin.music.lyricMode";
 const PLAYLIST_PAGE_SIZE = 24;
 const ERROR_BANNER_SECONDS = 3;
 
 export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismissError }: { music: MusicState; onControl: (action: string, payload?: Record<string, unknown>) => void; onRefresh?: () => void; errorMsg?: string; onDismissError?: () => void }) {
   const [tab, setTab] = useState<"queue" | "lyrics" | "playlists" | "feedback" | "stats">("queue");
+  const [lyricMode, setLyricMode] = useState<LyricMode>(() => {
+    try {
+      const saved = window.localStorage.getItem(LYRIC_MODE_KEY);
+      return saved === "original" || saved === "translated" || saved === "both" ? saved : "both";
+    } catch { return "both"; }
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [spaceData, setSpaceData] = useState<SpaceSettingsData | null>(null);
   const [wallpaper, setWallpaper] = useState("default");
@@ -79,7 +94,7 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
   const [feedbackDirty, setFeedbackDirty] = useState(false);
   const [errorCountdown, setErrorCountdown] = useState(0);
   const [stats, setStats] = useState<MusicStats | null>(null);
-  const [lastFeedback, setLastFeedback] = useState("");
+  const [feedbacks, setFeedbacks] = useState<FeedbackItem[]>([]);
   const [feedbackStatus, setFeedbackStatus] = useState("idle");
   const [playlists, setPlaylists] = useState<UserPlaylist[]>([]);
   const [playlistLoading, setPlaylistLoading] = useState(false);
@@ -128,6 +143,7 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
   const volume = Math.round(music.volume ?? 80);
   const mode = music.mode === "single" ? "single" : music.mode === "shuffle" ? "shuffle" : "sequence";
   const hasLyrics = Boolean(music.lyrics && music.lyrics.length > 0);
+  const hasTranslation = Boolean(music.lyrics?.some((line) => Boolean(line.translation)));
   const currentQueueCover = music.current_index !== undefined && music.current_index >= 0
     ? music.playlist?.[music.current_index]?.coverUrl
     : undefined;
@@ -199,6 +215,12 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
   useEffect(() => {
     let alive = true;
     let cursor = Number(window.localStorage.getItem(MUSIC_EVENT_CURSOR_KEY) || 0) || 0;
+    const loadFeedbacks = async () => {
+      try {
+        const data = await lianxinApi.musicFeedbacks(3);
+        if (alive) setFeedbacks(Array.isArray(data.items) ? data.items : []);
+      } catch { /* bridge may be offline */ }
+    };
     const poll = async () => {
       try {
         const [settings, stat] = await Promise.all([lianxinApi.musicFeedbackSettings(), lianxinApi.musicStats()]);
@@ -206,14 +228,18 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
         setFeedbackSettings(settings);
         if (!feedbackDirtyRef.current) setFeedbackDraft(settings);
         setStats(stat);
+        // 历史反馈以事件库为准：挂载即拉取，不受 localStorage 游标影响，刷新后仍可见。
+        await loadFeedbacks();
+        if (!alive) return;
         const events = await lianxinApi.musicEvents(cursor);
         if (!alive) return;
         cursor = events.latest;
         try { window.localStorage.setItem(MUSIC_EVENT_CURSOR_KEY, String(cursor)); } catch { /* ignore */ }
-        const latest = [...events.items].reverse().find((event) => event.type === "music.feedback_ready" && event.content);
-        if (latest?.content) setLastFeedback(latest.content);
+        // 状态取最新一条；收到 ready 事件时再刷一次历史，保证与状态同步。
         const status = [...events.items].reverse().find((event) => event.status);
         if (status?.status) setFeedbackStatus(status.status);
+        const hasReady = events.items.some((event) => event.type === "music.feedback_ready" && event.content);
+        if (hasReady) await loadFeedbacks();
       } catch { /* bridge may be offline */ }
     };
     void poll();
@@ -247,6 +273,10 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
   }, [errorMsg]);
 
   useEffect(() => {
+    try { window.localStorage.setItem(LYRIC_MODE_KEY, lyricMode); } catch { /* ignore */ }
+  }, [lyricMode]);
+
+  useEffect(() => {
     if (tab !== "lyrics") return;
     const box = lyricBoxRef.current;
     const row = box?.querySelector<HTMLElement>(".music-lyric-line.is-active");
@@ -254,7 +284,7 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
       const top = row.offsetTop - box.clientHeight / 2 + row.clientHeight / 2;
       box.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
     }
-  }, [activeLyricIndex, tab]);
+  }, [activeLyricIndex, tab, lyricMode]);
 
   // Poll the backend spectrum (WASAPI loopback) while playing.
   useEffect(() => {
@@ -539,9 +569,9 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
       </div>
 
       <div className="music-panel">
-        {roaming || roamingBusy || roamingError || music.roaming?.error ? (
-          <div className="music-roaming-status" role={roamingError || music.roaming?.error ? "alert" : "status"}>
-            {roamingError || music.roaming?.error || (roamingBusy ? "正在获取并检查私人推荐，请稍候…" : "私人漫游中 · 下一首和播完后自动续荐 · 退出后保留当前歌曲与队列")}
+        {roamingError || music.roaming?.error ? (
+          <div className="music-roaming-status" role="alert">
+            {roamingError || music.roaming?.error}
           </div>
         ) : null}
         <div className="music-panel-tabs">
@@ -550,6 +580,31 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
           <button className={`music-panel-tab ${tab === "feedback" ? "is-active" : ""}`} onClick={() => setTab("feedback")}><Disc3 size={15} />{"听歌反馈"}</button>
           <button className={`music-panel-tab ${tab === "stats" ? "is-active" : ""}`} onClick={() => setTab("stats")}><ListMusic size={15} />{"统计"}</button>
           <button className={`music-panel-tab ${tab === "playlists" ? "is-active" : ""}`} onClick={() => setTab("playlists")}><ListMusic size={15} />{"我的歌单"}</button>
+          <div className="music-panel-tab-trailing">
+            {roaming || roamingBusy ? (
+              <span className="music-roaming-badge" title={roamingBusy ? "正在获取并检查私人推荐，请稍候…" : "私人漫游中 · 下一首和播完后自动续荐 · 退出后保留当前歌曲与队列"}>
+                <span className="music-roaming-badge-dot" />
+                {roamingBusy ? "漫游中…" : "私人漫游"}
+              </span>
+            ) : null}
+            {tab === "lyrics" ? (
+              <>
+                <div className="music-lyric-modes" role="group" aria-label="歌词显示语言">
+                  {LYRIC_MODES.map((item) => (
+                    <button
+                      key={item.key}
+                      className={`music-lyric-mode ${lyricMode === item.key ? "is-active" : ""}`}
+                      onClick={() => setLyricMode(item.key)}
+                      disabled={item.key !== "original" && !hasTranslation}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                {!hasTranslation && hasLyrics ? <span className="music-lyric-toolbar-hint">该歌曲暂无中文译文</span> : null}
+              </>
+            ) : null}
+          </div>
         </div>
         {tab === "queue" ? (
           <div className="music-queue">
@@ -562,21 +617,27 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
             )) : <div className="music-empty">{"当前没有播放列表，请在 Web 播放器中添加歌曲"}</div>}
           </div>
         ) : tab === "lyrics" ? (
-          <div className="music-lyrics music-lyrics-waterfall" ref={lyricBoxRef}>
-            <div className="music-lyric-track">
-              <span className="music-lyric-track-dot" style={{ top: `${hasLyrics ? ((activeLyricIndex + 0.5) / (music.lyrics?.length || 1)) * 100 : 0}%` }} />
+          <div className="music-lyrics-view">
+            <div className="music-lyrics music-lyrics-waterfall" ref={lyricBoxRef}>
+              <div className="music-lyric-track">
+                <span className="music-lyric-track-dot" style={{ top: `${hasLyrics ? ((activeLyricIndex + 0.5) / (music.lyrics?.length || 1)) * 100 : 0}%` }} />
+              </div>
+              {hasLyrics ? music.lyrics!.map((line, index) => {
+                const depth = Math.min(3, Math.abs(index - activeLyricIndex));
+                const cfg = LYRIC_DEPTH[depth];
+                const translation = line.translation || "";
+                const showOriginal = lyricMode !== "translated" || !translation;
+                const showTranslation = lyricMode !== "original" && Boolean(translation);
+                return (
+                  <p className={`music-lyric-line ${index === activeLyricIndex ? "is-active" : ""} ${showTranslation ? "has-translation" : ""}`}
+                     key={`${line.time ?? index}-${index}`}
+                     style={{ opacity: cfg.opacity, transform: `scale(${cfg.scale})`, filter: cfg.blur ? `blur(${cfg.blur}px)` : undefined }}>
+                    {showOriginal ? <span className="music-lyric-original">{line.text}</span> : null}
+                    {showTranslation ? <span className="music-lyric-translation">{translation}</span> : null}
+                  </p>
+                );
+              }) : <div className="music-empty">{music.instrumental ? "纯音乐无声，莲心将与你一起聆听" : "暂无歌词"}</div>}
             </div>
-            {hasLyrics ? music.lyrics!.map((line, index) => {
-              const depth = Math.min(3, Math.abs(index - activeLyricIndex));
-              const cfg = LYRIC_DEPTH[depth];
-              return (
-                <p className={`music-lyric-line ${index === activeLyricIndex ? "is-active" : ""}`}
-                   key={`${line.time ?? index}-${index}`}
-                   style={{ opacity: cfg.opacity, transform: `scale(${cfg.scale})`, filter: cfg.blur ? `blur(${cfg.blur}px)` : undefined }}>
-                  {line.text}
-                </p>
-              );
-            }) : <div className="music-empty">{music.instrumental ? "纯音乐无声，莲心将与你一起聆听" : "暂无歌词"}</div>}
           </div>
         ) : tab === "playlists" ? (
           <div className="music-queue">
@@ -601,8 +662,42 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
           </div>
         ) : tab === "feedback" ? (
           <div className="music-feedback-panel">
-            <div className="music-empty">{feedbackSettings?.enabled ? `听歌反馈：${feedbackStatus === "waiting" ? "莲心正在听这首歌" : feedbackStatus === "analyzing" ? "莲心正在整理对这首歌的感受" : feedbackStatus === "busy" ? "莲心正在回复你的消息" : feedbackStatus === "ready" ? `莲心对《${music.name || "这首歌"}》留下了评论` : feedbackStatus === "skipped" ? "这首歌播放时间较短，莲心暂时没有发表评论" : "已启用"}` : "听歌反馈已停用"}</div>
-            <p>{lastFeedback || "等待下一次听歌反馈"}</p>
+            <div className="music-feedback-head">
+              <span className={`music-feedback-status ${feedbackSettings?.enabled ? "is-on" : "is-off"} ${feedbackStatus}`}>
+                <span className="music-feedback-dot" />
+                {!feedbackSettings?.enabled
+                  ? "听歌反馈已停用"
+                  : feedbackStatus === "waiting" ? "莲心正在听这首歌"
+                  : feedbackStatus === "analyzing" ? "莲心正在整理对这首歌的感受"
+                  : feedbackStatus === "busy" ? "莲心正在回复你的消息，稍后再说"
+                  : feedbackStatus === "ready" ? "莲心刚刚留下了感想"
+                  : feedbackStatus === "skipped" ? "这首歌播放时间较短，暂未评论"
+                  : feedbackStatus === "cooldown" ? "冷却中，稍后再聊这首歌"
+                  : "已启用，播放满约 15 秒后会聊聊感受"}
+              </span>
+              <button className="music-btn music-btn-small" title="调整反馈设置" onClick={() => setSettingsOpen(true)}><Settings2 size={14} /> 设置</button>
+            </div>
+            <div className="music-feedback-subtitle">{"最近的感想 · 最多 3 条"}</div>
+            {feedbacks.length > 0 ? (
+              <div className="music-feedback-list">
+                {feedbacks.map((item, index) => (
+                  <div className={`music-feedback-item ${index === 0 ? "is-latest" : ""}`} key={item.id}>
+                    <div className="music-feedback-item-head">
+                      <span className="music-feedback-index">{index === 0 ? "最新" : `#${feedbacks.length - index}`}</span>
+                      <span className="music-feedback-song" title={item.track}>{item.track ? `《${item.track}》` : "未知歌曲"}</span>
+                      <span className="music-feedback-time">{fmtWhen(item.createdAt)}</span>
+                    </div>
+                    <div className="music-feedback-bubble">{item.content}</div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="music-feedback-empty">
+                <Disc3 size={28} />
+                <strong>{"还没有听歌感想"}</strong>
+                <span>{"播放一首歌并听满约 15 秒，莲心会在这里聊聊她的感受。"}</span>
+              </div>
+            )}
           </div>
         ) : (
           <div className="music-feedback-panel music-stats-panel">

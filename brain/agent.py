@@ -3720,6 +3720,47 @@ class AgentCore:
         if persona_transition:
             messages.append({"role": "system", "content": persona_transition})
 
+        # ── 听歌上下文预注入：播放中直接把当前歌曲/歌词写进 prompt ──
+        # 原先依赖模型自行调用 get_listening_context，但 light 路由零工具注入，
+        # 用户说"这首歌不错"时模型拿不到任何歌曲信息，只会反问歌名。
+        _music_state = {}
+        try:
+            from brain.music_service import get_music_service
+            from brain.music_lyrics import clean_lines, format_for_prompt
+            _music_svc = get_music_service()
+            _music_state = _music_svc.state() if _music_svc is not None else {}
+            if (
+                    (_music_state.get("active") or _music_state.get("playing"))
+                    and not _music_state.get("paused")
+                    and (_music_state.get("name") or _music_state.get("title"))):
+                _lyrics = clean_lines(
+                    _music_state.get("lyrics") or _music_state.get("firstLyrics") or []
+                )
+                _lyric_block = format_for_prompt(
+                    _lyrics, _music_state.get("position") or 0
+                ) if _lyrics else ""
+                _music_ctx = (
+                    "【当前正在播放的音乐（系统实时状态，无需调用工具确认）】\n"
+                    f"歌曲：{_music_state.get('name') or _music_state.get('title') or ''}\n"
+                    f"歌手：{_music_state.get('artist') or '未知歌手'}\n"
+                )
+                if _music_state.get("album"):
+                    _music_ctx += f"专辑：{_music_state['album']}\n"
+                _music_ctx += (
+                    ("当前及随后几句歌词（→ 为正在唱的那句；斜杠后为中文译文）：\n" + _lyric_block)
+                    if _lyric_block else "（当前没有可用歌词，不要编造歌词内容）"
+                )
+                _music_ctx += (
+                    "\n用户说“这首歌/好听/不错/怎么样/点评一下”等，指的就是上面这首歌；"
+                    "围绕歌词、曲风或情绪自然回应，禁止反问歌名或索要链接。"
+                )
+                messages.append({
+                    "role": "system", "content": _music_ctx,
+                    "_module": "live_music_context",
+                })
+        except Exception:
+            logger.debug("live music context injection failed", exc_info=True)
+
         # ── 对话历史：云端模式滑动窗口 + 摘要压缩 ──────
         # 必须在所有 system 注入之后，确保用户消息是最后一条非 system 消息
         cancelled_requests = getattr(self, "_cancelled_requests", [])
@@ -3836,6 +3877,21 @@ class AgentCore:
                         if t.get("function", {}).get("name", "") in _contacts_names
                     ]
                 all_tools = _light_tools
+            # 音乐播放中：即使 CHAT_LIGHT 路由也暴露听歌上下文工具，
+            # 避免"提示词要求调用但工具集为空"的自相矛盾。
+            # 复用前面已读取的状态，避免每轮重复查询播放器。
+            _music_playing = bool(
+                _music_state.get("active") or _music_state.get("playing")
+            ) and not bool(_music_state.get("paused"))
+            if _music_playing:
+                _ctx_def = next(
+                    (t for t in mcp_tools
+                     if t.get("function", {}).get("name")
+                     == "mcp__netease_music__get_listening_context"),
+                    None,
+                )
+                if _ctx_def is not None and _ctx_def not in all_tools:
+                    all_tools = list(all_tools) + [_ctx_def]
             if on_activity:
                 on_activity("tool_catalog_finished")
 

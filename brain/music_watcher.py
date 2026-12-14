@@ -319,7 +319,10 @@ class MusicWatcher:
         # 避免把 [{"time":..,"text":..}] 直接 str() 拼进 prompt（曾导致模型朗读字典）。
         lyric_lines = clean_lines(result.get("lyrics") or result.get("firstLyrics") or [])
         result["lyric_lines"] = lyric_lines
-        result["firstLyrics"] = [entry["text"] for entry in lyric_lines[:4]]
+        result["firstLyrics"] = [
+            entry["text"] + (f" / {entry['translation']}" if entry.get("translation") else "")
+            for entry in lyric_lines[:4]
+        ]
         result.setdefault("wiki", {})
         if "active" not in result:
             result["active"] = bool(result.get("playing")) and not bool(result.get("paused"))
@@ -446,7 +449,10 @@ class MusicWatcher:
                 )
 
             import litellm
-            from config import get_api_config, get_user_name, normalize_model_for_litellm
+            from config import (
+                get_api_config, get_user_name, normalize_model_for_litellm,
+                supports_thinking_mode, is_thinking_param_error,
+            )
             from brain.persona.runtime import (
                 capture_persona_snapshot, compose_scene_prompt,
             )
@@ -456,6 +462,30 @@ class MusicWatcher:
                 api_cfg.get("model", "deepseek-v4-flash"),
                 api_cfg.get("base_url", ""),
             )
+            # Qwen3.5 等推理模型默认深度思考，一次简单反馈会产生大量 reasoning
+            # tokens，30s 内完不成（实测反复 litellm.Timeout）。与主对话链路一致，
+            # 显式关闭思考；供应商不接受该参数时回退到默认调用。
+            feedback_extra_body: dict = {}
+            if supports_thinking_mode(
+                    model,
+                    provider=str(api_cfg.get("provider") or "deepseek"),
+                    api_format=str(api_cfg.get("api_format") or "openai")):
+                feedback_extra_body["enable_thinking"] = False
+
+            def _complete_feedback(call_kwargs: dict):
+                try:
+                    return litellm.completion(**call_kwargs)
+                except Exception as exc:
+                    if feedback_extra_body and is_thinking_param_error(exc):
+                        fallback = dict(call_kwargs)
+                        fallback.pop("extra_body", None)
+                        print(
+                            "[MusicWatcher] 模型不接受 enable_thinking，已回退默认调用",
+                            flush=True,
+                        )
+                        return litellm.completion(**fallback)
+                    raise
+
             snapshot = capture_persona_snapshot()
             system_text = compose_scene_prompt(
                 _MUSIC_SYSTEM,
@@ -471,7 +501,7 @@ class MusicWatcher:
             if instrumental:
                 lyric_section = "这首歌没有人声或没有可用歌词：别谈歌词内容，聊编曲、乐器、氛围或情绪。"
             elif lyric_block:
-                lyric_section = "以下是按当前播放进度取的几句歌词（→ 标的是正在唱的那句）：\n" + lyric_block
+                lyric_section = "以下是按当前播放进度取的几句歌词（→ 标的是正在唱的那句；斜杠后为中文译文）：\n" + lyric_block
             else:
                 lyric_section = "这首歌暂时取不到可用歌词，不要编造歌词内容。"
             user_text = (
@@ -488,16 +518,18 @@ class MusicWatcher:
             ]
             allow_question = self._user_recently_active()
             last_reason = ""
+            completion_kwargs = dict(
+                model=model,
+                api_key=api_cfg["api_key"],
+                api_base=api_cfg["base_url"],
+                temperature=0.7,
+                max_tokens=120,
+                timeout=45,
+            )
+            if feedback_extra_body:
+                completion_kwargs["extra_body"] = feedback_extra_body
             for attempt in (1, 2):
-                response = litellm.completion(
-                    model=model,
-                    messages=messages,
-                    api_key=api_cfg["api_key"],
-                    api_base=api_cfg["base_url"],
-                    temperature=0.7,
-                    max_tokens=200,
-                    timeout=30,
-                )
+                response = _complete_feedback(dict(completion_kwargs, messages=messages))
                 choice = response.choices[0]
                 raw = (choice.message.content or "").strip()
                 ok, reviewed, reason = self._review_feedback(
@@ -518,9 +550,20 @@ class MusicWatcher:
             logger.info("[MusicWatcher] 听歌反馈不可用(%s)，改用保底反馈", last_reason or "empty")
             return self._fallback_feedback(name, style, instrumental)
         except Exception as exc:
-            logger.warning("[MusicWatcher] LLM 生成反馈失败，将在后续轮询重试: %s", exc)
-            print("[MusicWatcher] LLM 生成反馈失败，将在后续轮询重试: " + str(exc))
-            return None
+            # 超时/网络/鉴权等异常同样走保底：原先直接 return None 导致一次
+            # 失败 = 这首歌彻底没有反馈，用户侧表现为"开了开关也不说话"。
+            logger.warning("[MusicWatcher] LLM 生成反馈失败，改用保底反馈: %s", exc)
+            print("[MusicWatcher] LLM 生成反馈失败，改用保底反馈: " + str(exc))
+            try:
+                fallback_name = state.get("name") or "未知歌曲"
+                fallback_style = state.get("style") or ""
+                fallback_instrumental = (
+                    bool(state.get("instrumental"))
+                    or is_instrumental(self._lyric_lines_of(state))
+                )
+            except Exception:
+                fallback_name, fallback_style, fallback_instrumental = "未知歌曲", "", False
+            return self._fallback_feedback(fallback_name, fallback_style, fallback_instrumental)
 
     def _played_seconds(self, state: dict, now: float) -> float:
         """当前歌曲已连续播放的秒数（优先用服务端 startedAt，缺省按本地检测时间估算）。"""

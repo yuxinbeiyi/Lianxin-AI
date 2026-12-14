@@ -256,6 +256,36 @@ class MusicStats:
             self._dirty = True
         self._refresh(force=True)
 
+    def recent_feedbacks(self, limit: int = 3) -> list[dict]:
+        """最近 N 条听歌反馈（只读，供面板展示）。
+
+        事实来源为统一事件库 music.feedback 事件，进程重启后仍可读取；
+        返回按时间倒序，字段面向前端展示，不暴露内部 metadata_json。
+        """
+        try:
+            rows = self._store().list_events(
+                feature=MUSIC_FEATURE, event_type=EVENT_FEEDBACK, limit=50000,
+            )
+        except Exception:
+            return []
+        items: list[dict] = []
+        for row in rows[-max(1, min(int(limit), 20)):][::-1]:
+            try:
+                md = json.loads(row.get("metadata_json") or "{}")
+            except (TypeError, ValueError):
+                md = {}
+            if not isinstance(md, dict):
+                md = {}
+            items.append({
+                "id": int(row.get("id") or 0),
+                "content": str(row.get("content") or ""),
+                "track": str(md.get("name") or ""),
+                "trackId": str(md.get("track_id") or row.get("source_id") or ""),
+                "createdAt": str(row.get("occurred_at") or ""),
+                "status": str(md.get("status") or "ready"),
+            })
+        return items
+
     def has_feedback(self, *, source: str, track_id: str, session_id: str) -> bool:
         """同一播放会话是否已反馈过（幂等）。"""
         if not track_id or not session_id:

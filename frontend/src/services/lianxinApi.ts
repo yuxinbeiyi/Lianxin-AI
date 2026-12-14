@@ -603,6 +603,7 @@ export type PetSettingsValues = {
   spriteScale: number; speakingBounce: boolean; autoShowDialog: boolean;
   faceDelegate: "cpu" | "gpu";
   faceMimicGain: number;
+  live2dTrackingRange: number;
   live2dBubbles: boolean;
   live2dChatFeedback: boolean;
 };
@@ -752,6 +753,7 @@ export const lianxinApi = {
   musicControl: (action: string, payload?: Record<string, unknown>) => request<Record<string, unknown>>("/music/control", { method: "POST", body: JSON.stringify({ action, ...(payload ?? {}) }) }),
   musicEnsure: () => request<{ online: boolean; url: string }>("/music/ensure"),
   musicEvents: (after: number) => request<{ items: Array<{ id: number; type: string; content?: string; messageId?: number; status?: string; track?: string; trackId?: string }>; latest: number }>(`/music/events?after=${after}`),
+  musicFeedbacks: (limit = 3) => request<{ items: Array<{ id: number; content: string; track: string; trackId: string; createdAt: string; status: string }> }>(`/music/feedbacks?limit=${limit}`),
   musicStats: () => request<{
     total_seconds: number;
     total_hours: number;

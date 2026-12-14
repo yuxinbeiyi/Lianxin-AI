@@ -359,9 +359,9 @@
   }
 
   // 包装原 react：任一动作/表情被成功触发后，按名字自动带出对应气泡。
-  function react(name, priority) {
+  function react(name, priority, suppressBubble) {
     const applied = reactImpl(name, priority);
-    if (applied && bubbleEnabled) {
+    if (applied && bubbleEnabled && !suppressBubble) {
       const bubble = BUBBLE_FOR[String(name || "").toLowerCase()];
       if (bubble) showBubble(bubble);
     }
@@ -876,7 +876,7 @@
       const api = window.lianxinLive2D;
       if (!api) return;
       try {
-        if (data.type === "react") api.react(String(data.name || ""), Number(data.priority) || 1);
+        if (data.type === "react") api.react(String(data.name || ""), Number(data.priority) || 1, Boolean(data.noBubble));
         else if (data.type === "speech") api.setSpeech(String(data.text || ""));
         else if (data.type === "tracking") api.setTracking(Number(data.x) || 0, Number(data.y) || 0, Boolean(data.near), data.active !== false, Boolean(data.leave));
         else if (data.type === "thinking") api.setThinking(Boolean(data.active));

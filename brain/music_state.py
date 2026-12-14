@@ -60,7 +60,12 @@ def parse_lyrics(raw: Any) -> list:
             text = str(line.get("text") or "").strip()
             if not text:
                 continue
-            lyrics.append({"time": _as_float(line.get("time")), "text": text})
+            entry = {"time": _as_float(line.get("time")), "text": text}
+            # 网易云 tlyric 译文：仅在确有不同译文时透传，中文歌保持原样。
+            translation = str(line.get("translation") or "").strip()
+            if translation and translation != text:
+                entry["translation"] = translation
+            lyrics.append(entry)
     lyrics.sort(key=lambda item: item["time"])
     return lyrics
 

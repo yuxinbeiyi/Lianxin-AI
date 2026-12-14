@@ -32,6 +32,10 @@ const CUE_DEFERRED_REACTIONS = new Set(["shyaction"]);
 const CUE_DEFER_TIMEOUT_MS = 6000;
 type MaskMessage = { width: number; height: number; values: number[]; css?: [number, number] };
 type MaskBox = { x0: number; y0: number; x1: number; y1: number };
+// 拖拽判定阈值：低于此位移视为点击或手抖，避免触控板轻微漂移误触发拖窗动作。
+const DRAG_THRESHOLD_PX = 10;
+// 鼠标追踪距离默认值：窗口边缘向外 420px，与原硬编码行为一致。
+const DEFAULT_TRACKING_RANGE_PX = 420;
 
 /** 播放器画布按 CSS 像素布局，光标是物理像素，换算必须用 devicePixelRatio。 */
 function windowDevicePixelRatio(): number {
@@ -142,6 +146,7 @@ export function PetLive2DWindow() {
   const talkingRef = useRef(false);
   const visibleRef = useRef(true);
   const trackingEnabledRef = useRef(true);
+  const trackingRangeRef = useRef(DEFAULT_TRACKING_RANGE_PX);
   const faceTrackingRef = useRef(false);
   const autoRotateRef = useRef(true);
   const bubblesRef = useRef(true);
@@ -305,6 +310,9 @@ export function PetLive2DWindow() {
       const state: PetSettingsState = await lianxinApi.petSettings();
       setSettings(state.values);
       settingsRef.current = state.values;
+      // 追踪距离以设置为唯一来源；旧配置缺字段时退回原默认值 420px。
+      const range = Number(state.values.live2dTrackingRange);
+      trackingRangeRef.current = Number.isFinite(range) ? Math.max(0, Math.min(3000, range)) : DEFAULT_TRACKING_RANGE_PX;
       // 气泡与对话反馈开关以设置为唯一来源：右键菜单切换后保存设置，再由这里同步回来。
       bubblesRef.current = state.values.live2dBubbles !== false;
       chatFeedbackRef.current = state.values.live2dChatFeedback !== false;
@@ -395,6 +403,24 @@ export function PetLive2DWindow() {
     return () => window.removeEventListener("message", handleMessage);
   }, [sendToPlayer]);
 
+  // 指针在元素外抬起或窗口失焦时，React 的 onPointerUp 不会到达，pressRef 会残留旧坐标，
+  // 下一次鼠标单纯掠过就会被误判为拖拽（tilt → question 气泡）。这里做全局兜底清理。
+  useEffect(() => {
+    const clearPress = () => {
+      pressRef.current = null;
+      draggingRef.current = false;
+      stopPetting();
+    };
+    window.addEventListener("pointerup", clearPress);
+    window.addEventListener("pointercancel", clearPress);
+    window.addEventListener("blur", clearPress);
+    return () => {
+      window.removeEventListener("pointerup", clearPress);
+      window.removeEventListener("pointercancel", clearPress);
+      window.removeEventListener("blur", clearPress);
+    };
+  }, [stopPetting]);
+
   useEffect(() => {
     if (readyTimerRef.current) clearTimeout(readyTimerRef.current);
     readyTimerRef.current = setTimeout(() => {
@@ -446,7 +472,8 @@ export function PetLive2DWindow() {
         const x = (cursor.x - origin.x) / scaleFactorRef.current;
         const y = (cursor.y - origin.y) / scaleFactorRef.current;
         const { width, height } = layoutRef.current;
-        const nearby = x > -420 && x < width + 420 && y > -420 && y < height + 420;
+        const margin = trackingRangeRef.current;
+        const nearby = x > -margin && x < width + margin && y > -margin && y < height + margin;
         // 快速离开：上一帧还在范围内、这一帧出界且速度 >1500px/s（“别走”）。
         const at = Date.now();
         const previousCursor = lastCursorRef.current;
@@ -643,8 +670,9 @@ export function PetLive2DWindow() {
     };
   }, [sendToPlayer]);
 
-  const reaction = (name: string, priority = 2) => {
-    sendToPlayer({ type: "react", name, priority });
+  // noBubble：动作照常播放，但不带出自动气泡（拖拽时屏蔽「歪头 → 问号」）。
+  const reaction = (name: string, priority = 2, noBubble = false) => {
+    sendToPlayer({ type: "react", name, priority, noBubble });
   };
 
   // 摄像头追踪走在 Live2D 页面里（它才能直接拿到 getUserMedia），宿主只管开关。
@@ -862,7 +890,9 @@ export function PetLive2DWindow() {
     if (event.button === 0) {
       pressRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
       draggingRef.current = false;
-      // 按住头顶/头发 600ms 进入摸头状态；移动超过 4px 会按拖动取消。
+      // 捕获指针：即使抬起时已经移出立绘或落在 iframe 上，pointerup 也会回到本元素。
+      try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* WebView 可能不支持 */ }
+      // 按住头顶/头发 600ms 进入摸头状态；移动超过 10px 会按拖动取消。
       const hit = normalizedHit(event.clientX, event.clientY);
       if (hit && hit.ry <= 0.23) {
         petTimerRef.current = window.setTimeout(() => {
@@ -881,17 +911,23 @@ export function PetLive2DWindow() {
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const press = pressRef.current;
     if (!press) return;
-    if (!draggingRef.current && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) {
+    if (!draggingRef.current && Math.hypot(event.clientX - press.x, event.clientY - press.y) > DRAG_THRESHOLD_PX) {
       draggingRef.current = true;
       setTimeout(() => { draggingRef.current = false; }, 1500);
       stopPetting();
       // 拖拽只用 tilt：surprise 会开 A 型嘴，拖拽时不开嘴。
-      reaction("tilt");
+      // 屏蔽自动气泡：拖窗是布局操作，不该弹「疑惑」问号。
+      reaction("tilt", 2, true);
       void windowRef.current.startDragging().catch(() => undefined);
     }
   };
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch { /* ignore */ }
     const press = pressRef.current;
     const wasPetting = pettingRef.current;
     const wasDragging = draggingRef.current;
@@ -903,7 +939,7 @@ export function PetLive2DWindow() {
     }
     const elapsed = Date.now() - press.at;
     const distance = Math.hypot(event.clientX - press.x, event.clientY - press.y);
-    if (elapsed < 800 && distance <= 4) {
+    if (elapsed < 800 && distance <= DRAG_THRESHOLD_PX) {
       const now = Date.now();
       // 快速连戳：2.5s 内第 4 下直接生气，不受 800ms 单击冷却限制。
       const taps = clickTimesRef.current.filter((at) => now - at <= 2500);

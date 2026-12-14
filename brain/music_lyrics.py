@@ -61,7 +61,11 @@ def parse_lines(raw: Any) -> List[dict]:
             stamp = 0.0
         if not text:
             continue
-        lines.append({"time": stamp, "text": text})
+        entry = {"time": stamp, "text": text}
+        translation = str(item.get("translation") or "").strip() if isinstance(item, dict) else ""
+        if translation and translation != text:
+            entry["translation"] = translation
+        lines.append(entry)
     lines.sort(key=lambda entry: entry["time"])
     return lines
 
@@ -102,10 +106,13 @@ def format_for_prompt(raw: Any, position: Any, before: int = 1, after: int = 5) 
     window = upcoming_lines(clean_lines(raw), position, before=before, after=after)
     if not window:
         return ""
-    rendered = [
-        f"{'→' if is_current else ' '}[{format_time(entry['time'])}] {entry['text']}"
-        for entry, is_current in window
-    ]
+    rendered = []
+    for entry, is_current in window:
+        text = entry["text"]
+        translation = entry.get("translation") or ""
+        # 外语歌把中文译文一并给模型，便于用中文评价；无译文时保持原文。
+        line_text = f"{text} / {translation}" if translation and translation != text else text
+        rendered.append(f"{'→' if is_current else ' '}[{format_time(entry['time'])}] {line_text}")
     block = "\n".join(rendered)
     if len(block) > _MAX_BLOCK_CHARS:
         block = block[:_MAX_BLOCK_CHARS].rstrip() + " …"
