@@ -19,4 +19,11 @@
 .decision-last-call { margin-top: 18px; font-size: 12px; }
 .decision-last-call h4 { margin: 0 0 8px; font-size: 13px; }
 .decision-advanced summary { cursor: pointer; margin-bottom: 12px; }
+.decision-tabs { display: flex; gap: 8px; margin: 2px 0 16px; border-bottom: 1px solid var(--lx-border); }
+.decision-tabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--lx-text-muted); cursor: pointer; font-size: 13px; padding: 8px 14px; }
+.decision-tabs button.is-active { color: var(--lx-accent); border-bottom-color: var(--lx-accent); }
+.decision-items-hint { border: 1px solid var(--lx-border); border-radius: 8px; padding: 10px 12px; }
+.decision-item { margin-top: 14px; }
+.decision-item-sub { margin: 8px 0 16px 22px; padding: 10px 12px; border-left: 2px solid var(--lx-border-strong); }
+.decision-save-actions { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--lx-border); }
 @media (max-width: 600px) { .decision-grid { grid-template-columns: 1fr; } }

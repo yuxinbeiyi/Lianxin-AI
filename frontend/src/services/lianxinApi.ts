@@ -96,6 +96,11 @@ export type ChatStreamEvent = {
 export type DecisionSettings = {
   enabled: boolean;
   observation_enabled: boolean;
+  recall_enabled: boolean;
+  intent_enabled: boolean;
+  strict_intent_enabled: boolean;
+  activation_enabled: boolean;
+  state_write_enabled: boolean;
   provider: "api" | "local";
   api_models: { id: string; size: string }[];
   api_fallback_enabled: boolean;
@@ -676,6 +681,9 @@ export type ApiConfigState = {
   activeProfile: string;
   revision: string;
   warnings?: string[];
+  // 思考中切换线路：后端已中断旧流并用新 Key 重跑本轮。
+  interruptedWhileThinking?: boolean;
+  resendText?: string;
 };
 export type ApiConfigDraft = { revision: string; sections?: Partial<Record<ApiConfigSection, ApiConfigValues>>; clearSecrets?: string[]; sourceProfile?: string };
 export type ApiConfigTestResult = { message: string; reply?: string; path?: string };

@@ -10,11 +10,6 @@ type MusicState = {
   playlist?: MusicTrack[]; lyrics?: LyricLine[]; style?: string; instrumental?: boolean; ghostPlayback?: boolean;
   roaming?: { active?: boolean; error?: string };
 };
-type SpaceWallpaper = { id: string; name: string; url: string };
-type SpaceSettingsData = {
-  wallpapers: SpaceWallpaper[];
-  settings: { wallpaper: string; wallpaper_opacity: number; content_mask_opacity: number; fit: string };
-};
 type FeedbackSettings = MusicFeedbackSettings;
 type FeedbackItem = { id: number; content: string; track: string; trackId: string; createdAt: string; status: string };
 type MusicStatsTrack = { source?: string; track_id?: string; name?: string; artist?: string; seconds?: number; play_count?: number; last_played?: string };
@@ -81,11 +76,6 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
     } catch { return "both"; }
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [spaceData, setSpaceData] = useState<SpaceSettingsData | null>(null);
-  const [wallpaper, setWallpaper] = useState("default");
-  const [wallpaperOpacity, setWallpaperOpacity] = useState(70);
-  const [maskOpacity, setMaskOpacity] = useState(50);
-  const [fit, setFit] = useState<"cover" | "contain">("cover");
   const [settingsMsg, setSettingsMsg] = useState("");
   const [settingsError, setSettingsError] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
@@ -154,21 +144,6 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
   const activeLyricIndex = (music.lyrics ?? []).reduce((acc, line, index) => {
     return (line.time ?? 0) <= (music.progress ?? 0) ? index : acc;
   }, -1);
-
-  useEffect(() => {
-    let alive = true;
-    lianxinApi.musicSpaceSettings()
-      .then((data) => {
-        if (!alive) return;
-        setSpaceData(data);
-        setWallpaper(data.settings.wallpaper ?? "default");
-        setWallpaperOpacity(Math.round((data.settings.wallpaper_opacity ?? 0.7) * 100));
-        setMaskOpacity(Math.round((data.settings.content_mask_opacity ?? 0.5) * 100));
-        setFit(data.settings.fit === "contain" ? "contain" : "cover");
-      })
-      .catch(() => undefined);
-    return () => { alive = false; };
-  }, []);
 
   const loadPlaylists = (page = 0) => {
     setPlaylistLoading(true);
@@ -438,8 +413,6 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
   }, [music.volume, volumeDraft]);
   const toggleMode = () => onControl("mode", { mode: mode === "sequence" ? "shuffle" : mode === "shuffle" ? "single" : "sequence" });
 
-  const wallpaperUrl = (u?: string) => (u ? `${API_ORIGIN}${u.startsWith("/") ? u : `/${u}`}` : "");
-
   const openWebPlayer = async () => {
     try {
       const res = await lianxinApi.openPlayer();
@@ -462,10 +435,17 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
   };
 
   const resetSettings = () => {
-    setWallpaper("default");
-    setWallpaperOpacity(70);
-    setMaskOpacity(50);
-    setFit("cover");
+    const defaults: FeedbackSettings = {
+      enabled: true,
+      delaySeconds: 15,
+      minimumListenSeconds: 10,
+      cooldownSeconds: 120,
+      autoSpeak: false,
+      saveToChat: true,
+    };
+    feedbackDirtyRef.current = true;
+    setFeedbackDirty(true);
+    setFeedbackDraft(defaults);
   };
 
   const updateFeedbackDraft = (patch: Partial<FeedbackSettings>) => {
@@ -480,16 +460,11 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
     setSettingsSaving(true);
     setSettingsMsg("");
     setSettingsError(false);
-    Promise.all([
-      lianxinApi.saveMusicSpaceSettings({
-      wallpaper,
-      wallpaper_opacity: wallpaperOpacity / 100,
-      content_mask_opacity: maskOpacity / 100,
-      fit,
-      }),
-      feedbackDraft ? lianxinApi.saveMusicFeedbackSettings(feedbackDraft) : Promise.resolve(null),
-    ])
-      .then(([, savedFeedback]) => {
+    const pending = feedbackDraft
+      ? lianxinApi.saveMusicFeedbackSettings(feedbackDraft)
+      : Promise.resolve(null);
+    pending
+      .then((savedFeedback) => {
         if (savedFeedback) {
           setFeedbackSettings(savedFeedback);
           setFeedbackDraft(savedFeedback);
@@ -746,34 +721,6 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
               <button className="music-settings-close" onClick={() => setSettingsOpen(false)} title={"关闭"}><X size={16} /></button>
             </div>
             <div className="music-settings-body">
-              <div className="music-settings-block">
-                <span className="music-settings-label">{"壁纸预览"}</span>
-                <div className="music-wallpaper-strip">
-                  {(spaceData?.wallpapers ?? []).map((w) => (
-                    <button key={w.id} className={`music-wallpaper-item ${w.id === wallpaper ? "is-active" : ""}`} onClick={() => setWallpaper(w.id)} title={w.name}>
-                      {w.url ? <img src={wallpaperUrl(w.url)} alt={w.name} loading="lazy" /> : <span className="music-wallpaper-default"><Disc3 size={16} /></span>}
-                      <em>{w.name}</em>
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <label className="music-settings-row">
-                <span>{"壁纸透明度"}</span>
-                <input type="range" min={0} max={100} value={wallpaperOpacity} onChange={(e) => setWallpaperOpacity(Number(e.target.value))} />
-                <strong>{wallpaperOpacity}%</strong>
-              </label>
-              <label className="music-settings-row">
-                <span>{"内容区域遮罩"}</span>
-                <input type="range" min={0} max={100} value={maskOpacity} onChange={(e) => setMaskOpacity(Number(e.target.value))} />
-                <strong>{maskOpacity}%</strong>
-              </label>
-              <label className="music-settings-row">
-                <span>{"填充方式"}</span>
-                <select value={fit} onChange={(e) => setFit(e.target.value === "contain" ? "contain" : "cover")}>
-                  <option value="cover">{"铺满"}</option>
-                  <option value="contain">{"完整显示"}</option>
-                </select>
-              </label>
               <div className="music-settings-block">
                 <span className="music-settings-label">{"听歌反馈"}</span>
                 <label className="music-settings-row"><span>{"启用反馈"}</span><input type="checkbox" checked={Boolean(feedbackDraft?.enabled)} onChange={(e) => updateFeedbackDraft({ enabled: e.target.checked })} /></label>

@@ -26,6 +26,9 @@ CAPABILITY_TO_TOOLS: dict[str, set[str]] = {
                      "update_current_state"},
     "contacts": {"query_recent_contacts", "query_qq_friend_list"},
     "time": {"get_current_time"},
+    # 音乐能力只作为意图标签使用：实际工具来自 netease_music MCP，
+    # 由 CAPABILITY_TO_MCP_SERVICES 注入，不在这里塞 MCP 工具名。
+    "music": set(),
     "web_search": {"web_search"},
     "web_fetch": {"fetch_webpage", "configure_network_tools"},
     "github": {
@@ -107,6 +110,7 @@ CAPABILITY_DESCRIPTIONS = {
     "memory_write": "按用户明确要求写入或修改长期记忆",
     "contacts": "回顾近期与莲心互动过的联系人或查询 QQ 好友列表（仅主人可见）",
     "time": "查询精确日期、时间、农历或节日",
+    "music": "点歌、播放或切换歌曲、调音量、查歌词与听歌上下文",
     "web_search": "搜索实时网络资料",
     "web_fetch": "读取指定网页正文",
     "github": "使用 GitHub 专用接口搜索仓库、读取 README/源码和查看提交记录",
@@ -125,6 +129,12 @@ CAPABILITY_DESCRIPTIONS = {
     "time_capsule": "读取或写入时间胶囊日记",
     "embodied": "在莲心虚拟世界中导航、移动或查询贪吃蛇执行状态",
     "hardware": "控制肩载设备、ESP32-CAM 及相关观测和云台能力",
+}
+
+# 能力组 → 可注入的 MCP 服务。仅供 d3 意图判断后的工具注入使用；
+# 关键词注入路径保持原样，两条路径取并集，仍受本地工具策略约束。
+CAPABILITY_TO_MCP_SERVICES: dict[str, frozenset[str]] = {
+    "music": frozenset({"netease_music"}),
 }
 
 _URL_RE = re.compile(r"https?://\S+", re.I)
@@ -552,11 +562,31 @@ _SELF_KNOWLEDGE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 「棱镜记忆的当前状态」这类词同时出现在「能力问询」与「写入指令」里。
+# 上面的 _SELF_KNOWLEDGE_RE 只看名词共现，会把
+# “你可以将其更新到棱镜记忆系统的当前状态中”误判成能力问询并短路工具循环，
+# 导致状态写入失败。这里识别明确的写入意图，先于能力问询排除。
+_STATE_WRITE_INTENT_RE = re.compile(
+    r"(?:更新|写入|写进|保存|记录|记入|记到|加到|添加到|存到|录入|同步|补充)"
+    r".{0,16}"
+    r"(?:当前状态|状态中|状态里|棱镜记忆|短期记忆|记忆系统)"
+)
+# 疑问/能力问询形式不算写入指令，仍交由自我认知链路处理
+# （如“棱镜记忆的状态要怎么更新”“你能更新棱镜记忆吗”）。
+_STATE_WRITE_QUERY_RE = re.compile(
+    r"(?:怎么|如何|怎样|能不能|可不可以|可以吗|是否|要不要|能否).{0,10}"
+    r"(?:更新|写入|保存|记录)"
+    r"|(?:更新|写入|保存|记录).{0,4}(?:吗|么)"
+)
+
 
 def is_self_knowledge_request(text: str) -> bool:
     """判断用户是否在询问莲心自身能力、架构或运行状态。"""
     value = str(text or "").strip()
     if not value:
+        return False
+    if (_STATE_WRITE_INTENT_RE.search(value)
+            and not _STATE_WRITE_QUERY_RE.search(value)):
         return False
     return bool(_SELF_KNOWLEDGE_RE.search(value)) or bool(
         re.search(r"(?:我的|你最近).{0,8}(?:自习|保存记忆|活动|日记|备忘).{0,8}(?:多久|什么时候|什么|哪条|哪篇)", value)
@@ -999,8 +1029,8 @@ def classify_request(message: str, *, recent_messages: Iterable[dict] = (),
         reasons.append("用户要求多步骤长任务或点名执行引擎")
     # 音乐/听歌请求：进入任务路由，确保 netease_music MCP 工具可被注入
     if re.search(
-        r"(?:一起听歌|听歌|放歌|放首|放个|放一首|放音乐|播放音乐|播放|来一首|点播|听一首|"
-        r"点歌|切歌|换歌|换一首|网易云|歌单|歌词|下一首|上一首|音量|音乐(?!空间)|歌曲|"
+        r"(?:一起听歌|听歌|放歌|放首|放个|放一首|放音乐|播放音乐|播放|来一首|来首|点播|听一首|"
+        r"点歌|点(?:一)?首|给我点|切歌|换歌|换一首|网易云|歌单|歌词|下一首|上一首|音量|音乐(?!空间)|歌曲|"
         r"这首歌|这歌|那首歌|歌怎么样|歌好听|歌不错|歌难听|什么歌|哪首歌|评价.{0,8}歌|点评.{0,8}歌)",
         text,
         re.IGNORECASE,

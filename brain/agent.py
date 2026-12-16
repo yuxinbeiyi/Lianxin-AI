@@ -500,6 +500,13 @@ class AgentCore:
                  history_manager=None):
         
         self._cancel_event = threading.Event()
+        # 当前正在被消费的 litellm 流。取消时主动关闭底层 httpx 响应，
+        # 让阻塞在 next(stream) 的工作线程立刻醒来，而不是干等 120s 超时。
+        self._active_stream = None
+        self._active_stream_lock = threading.Lock()
+        # 思考中切换 API Key：打断当前流后，让同一轮改用新配置重试，
+        # 而不是把用户消息丢进“已取消”黑洞。仅在当前轮内有效。
+        self._config_switch_pending = False
         self._active_workflow_run_id = 0
         self._task_run = None
         self._workflow_retry_of_run_id = 0
@@ -766,9 +773,48 @@ class AgentCore:
         except Exception:
             return []
 
+    def close_active_stream(self):
+        """关闭当前正在消费的模型流，打断阻塞中的 next(stream) 网络读取。
+
+        仅做尽力而为的清理：不同 litellm 版本/供应商的流对象层级不同，
+        逐层尝试 close；任何异常都吞掉，绝不因取消失败影响正常请求。
+        """
+        with self._active_stream_lock:
+            stream = self._active_stream
+        if stream is None:
+            return
+        candidates = [stream]
+        completion_stream = getattr(stream, "completion_stream", None)
+        if completion_stream is not None:
+            candidates.append(completion_stream)
+            # openai Stream → httpx.Response
+            response = getattr(completion_stream, "response", None)
+            if response is not None:
+                candidates.append(response)
+        for candidate in candidates:
+            try:
+                close = getattr(candidate, "close", None)
+                if callable(close):
+                    close()
+            except Exception:
+                continue
+
+    def request_config_switch_retry(self):
+        """在请求进行中收到“切换 API Key 后重试”的信号。
+
+        只设置标记并打断当前流；不写入“用户取消”边界。配置落盘与
+        reload_api_config 由 api_server 在取得配置锁后完成。工作线程在
+        _collect_stream 返回 cancelled 后据此改用新配置重试当前轮。
+        """
+        self._config_switch_pending = True
+        self._cancel_event.set()
+        self.close_active_stream()
+
     def cancel_active_request(self, reason: str = "用户发送了新消息") -> bool:
         """Persist a boundary so an interrupted request cannot resume later."""
         self._cancel_event.set()
+        # 让卡在模型流读取上的工作线程尽快醒来（切换 Key / 新消息打断都需要）。
+        self.close_active_stream()
         browser_task = getattr(self, "_browser_task_state", None)
         if browser_task is not None:
             try:
@@ -875,6 +921,9 @@ class AgentCore:
             on_chunk:          callable(text_so_far)，报告模型当前累计正文（用于流式输出）。
             response_guard:    callable() -> bool，False 时丢弃已过期回复且不写入历史。
         """
+        # 新一轮请求开始：清掉上一轮遗留的“切换 Key 后重试”标记，避免跨轮误触发。
+        self._config_switch_pending = False
+        self._config_switch_retried = False
         self.reload_api_config()
         if on_activity:
             on_activity("request_started")
@@ -1007,24 +1056,34 @@ class AgentCore:
             if workflow_store and workflow_run_id and 'step_id' in locals() and step_id:
                 workflow_store.finish_step(step_id, status="failed", error=str(exc))
 
-        # 明确的未来时间 + 行程/任务属于短期当前状态。提前写入，
-        # 使本轮 prompt、后续会话和星图事件流都能看到同一份有来源的状态。
+        # 棱镜记忆「当前状态」写入。未勾选决策事项时沿用原有确定性正则；勾选后
+        # 本段让位给回复前的 d3 判定（含失败回退），两处共用同一开关，避免重复写入。
+        try:
+            from config import get_decision_config
+            self._state_write_by_decision = bool(get_decision_config().get("state_write_enabled"))
+        except Exception:
+            self._state_write_by_decision = False
+        self._state_write_message_id = user_message_id
+        _state_profile = getattr(persona_snapshot, "profile", None)
+        self._state_write_persona_id = getattr(_state_profile, "id", "")
+        self._state_write_source = None
         if (
-            self._owner_scope
+            not self._state_write_by_decision
+            and self._owner_scope
             and not self._request_memory_writes_blocked
             and not self._use_local
         ):
             try:
                 from brain.current_state import capture_explicit_short_term_plan
-                profile = getattr(persona_snapshot, "profile", None)
                 captured_state = capture_explicit_short_term_plan(
                     user_message,
                     source_session_id=self._session_id,
                     source_channel=self._source_channel,
                     source_message_id=user_message_id,
-                    persona_id=getattr(profile, "id", ""),
+                    persona_id=self._state_write_persona_id,
                 )
                 if captured_state:
+                    self._state_write_source = "regex"
                     print(
                         f"[当前状态] 已记录短期安排 #{captured_state.get('id')}: "
                         f"{captured_state.get('content', '')}",
@@ -1910,7 +1969,31 @@ class AgentCore:
 
     # ── 内部实现 ─────────────────────────────────────────────
 
+    def _refresh_camera_consent(self) -> None:
+        """每轮根据当前请求文本刷新会话级摄像头授权。
 
+        只有用户在本轮明确表达摄像头授权才（重新）计时；显式否定立即清零。
+        承接轮（如"再试试"）没有新授权词也不否定，保留上一轮授权，由 TTL 兜底。
+        """
+        from brain.request_tool_policy import (
+            camera_access_requested, camera_explicitly_denied,
+        )
+        text = getattr(self, "_current_request_text", "") or ""
+        if camera_explicitly_denied(text):
+            self._camera_consent_at = 0.0
+        elif camera_access_requested(text):
+            self._camera_consent_at = time.monotonic()
+
+    def _camera_policy_flags(self) -> tuple[bool, bool]:
+        """返回 (决策观察判定需摄像头, 会话授权仍有效)，供两道关卡共用。"""
+        plan = getattr(self, "_decision_observation", None)
+        decision_camera = bool(plan and getattr(plan, "kind", "") == "camera")
+        from brain.request_tool_policy import camera_consent_granted
+        consent = camera_consent_granted(
+            getattr(self, "_current_request_text", "") or "",
+            consent_at=float(getattr(self, "_camera_consent_at", 0.0) or 0.0),
+        )
+        return decision_camera, consent
 
     def _execute_tool_calls_parallel(self, tool_calls, messages, on_tool_call=None, on_tool_result=None,
                                      on_tool_enable_request=None,
@@ -2090,9 +2173,12 @@ class AgentCore:
             from brain.request_tool_policy import authorize_tool_call
             with self._tool_audit_lock:
                 audit_snapshot = list(self._request_tool_audit)
+            _decision_camera, _camera_consent = self._camera_policy_flags()
             allowed, denial = authorize_tool_call(
                 name, args, getattr(self, "_current_request_text", ""), audit_snapshot,
                 forced_tool=getattr(self, "_manual_forced_tool", None),
+                decision_observation=_decision_camera,
+                camera_consent=_camera_consent,
             )
             if not allowed:
                 event = {"name": name, "args": args, "result": denial,
@@ -2689,12 +2775,17 @@ class AgentCore:
         异常:
             不再向上抛出异常，所有错误都通过 finish_reason="error" 返回。
         """
+        # 登记当前流，供 cancel_active_request 跨线程关闭以打断卡住的读取。
+        with self._active_stream_lock:
+            self._active_stream = response
+
         full_content = ""
         full_reasoning = ""
         tool_parts: dict[int, dict] = {}  # index → {id, name, arguments}
         has_tool_calls = False
         final_finish = "stop"
         retry_count = 0
+        cancelled = False
 
         # 某些模型/中转站把思考内容塞进 delta.content 的 <think>...</think> 块，
         # 而不是标准的 reasoning_content 字段。若不剥离，思考会被当成正文流式
@@ -2747,6 +2838,10 @@ class AgentCore:
         while retry_count <= max_retries:
             try:
                 for chunk in response:
+                    # 收到取消信号：不再消费剩余 token，直接结束本轮（不重试）。
+                    if self._cancel_event.is_set():
+                        cancelled = True
+                        break
                     input_tokens = extract_input_tokens(getattr(chunk, "usage", None))
                     if input_tokens:
                         self._last_input_tokens = input_tokens
@@ -2796,9 +2891,14 @@ class AgentCore:
                     if fr is not None:
                         final_finish = fr
 
+                # 底层流被跨线程 close 后，for 循环可能以 StopIteration 正常结束，
+                # 而非抛异常。这里显式再查一次取消标记，避免把中断误判成完整回复。
+                if self._cancel_event.is_set() or getattr(self, "_config_switch_pending", False):
+                    cancelled = True
                 # 流结束后冲刷残留前缀：若末尾字符只是被误判为 <think 开头，
                 # 应作为正文补发；若仍在思考块内则丢弃（不展示推理过程）。
-                if think_state["pending"] and not think_state["in_think"]:
+                # 取消时不补发，避免把半句残影推给界面。
+                if not cancelled and think_state["pending"] and not think_state["in_think"]:
                     full_content += think_state["pending"]
                     if on_chunk:
                         on_chunk(full_content)
@@ -2806,6 +2906,11 @@ class AgentCore:
                 break  # 正常完成，跳出重试循环
 
             except Exception as e:
+                # 取消时底层流被关闭会产生 StopIteration/StreamClosed 等异常，
+                # 这里识别为取消而不是网络错误，避免无谓重试/报错。
+                if self._cancel_event.is_set():
+                    cancelled = True
+                    break
                 retry_count += 1
                 if retry_count <= max_retries and (full_content or has_tool_calls):
                     import time
@@ -2818,8 +2923,15 @@ class AgentCore:
                     break
                 else:
                     print(f"[流中断] 无内容可返回: {e}", flush=True)
+                    with self._active_stream_lock:
+                        self._active_stream = None
                     return "", None, None, "error"
 
+        with self._active_stream_lock:
+            self._active_stream = None
+        if cancelled:
+            print("[流取消] 收到取消信号，丢弃本轮剩余输出", flush=True)
+            return "", full_reasoning or None, None, "cancelled"
         if has_tool_calls and not tool_parts:
             has_tool_calls = False
         finish = "tool_calls" if has_tool_calls else final_finish
@@ -3135,6 +3247,7 @@ class AgentCore:
         self._request_context = request_context
         self._raw_request_text = str(user_message or "")
         self._current_request_text = request_context.routing_text
+        self._refresh_camera_consent()
         self._recall_decision_complete = False
         self._recall_outcome = None
         self._background_recall_plan = None
@@ -3142,6 +3255,9 @@ class AgentCore:
         self._memory_mention_outcome = None
         self._request_decision_client = None
         self._request_decision_choice = None
+        self._decision_observation = None
+        self._decision_state_write = None
+        self._decision_state_outcome = None
         from brain.memory_activation_debug import begin_activation_debug
         begin_activation_debug(self, request_metadata)
         # ── 历史括号卫生：assistant 历史进入本轮 prompt 前剥离括号旁白 ──
@@ -3209,6 +3325,19 @@ class AgentCore:
             )
         except Exception as exc:
             logger.warning("回忆决策不可用，保留原有路由: %s", type(exc).__name__)
+            # 决策链路整体异常时，状态写入若已让位给 d3，必须回退正则，避免本轮漏写。
+            if (getattr(self, "_state_write_by_decision", False)
+                    and not getattr(self, "_state_write_source", None)
+                    and self._owner_scope
+                    and not self._request_memory_writes_blocked
+                    and not self._use_local):
+                try:
+                    from brain.decision_state import regex_state_fallback
+                    _fb = regex_state_fallback(self, self._raw_request_text)
+                    self._decision_state_outcome = _fb
+                    self._state_write_source = "regex_fallback" if _fb.get("applied") else "regex_fallback_no_match"
+                except Exception:
+                    logger.debug("状态写入正则兜底失败", exc_info=True)
         # 观察需求判断已与「下一步」决策合并进同一次 d3 调用（见 prepare_recall），
         # 结果写入 self._decision_observation；此处无需再次请求。
         if isinstance(_recall_plan, BackgroundRecallPlan):
@@ -3225,11 +3354,13 @@ class AgentCore:
             try:
                 from brain.skill_manager import is_skill_active
                 if not is_skill_active("自我认知功能"):
-                    return self._execution_notice('capability_disabled', '该能力尚未启用，可到能力中枢查看。', state='failed', fallback="我知道这些能力已经登记，但“自我认知功能”当前未激活，"
+                    # 界面状态推送走 message，fallback 只在推送关闭时作为回复正文。
+                    # 两处都要点明具体能力名，否则用户只知道“有东西没开”却无从查找。
+                    return self._execution_notice('capability_disabled', '「自我认知功能」尚未启用，可到能力中枢查看。', state='failed', fallback="我知道这些能力已经登记，但“自我认知功能”当前未激活，"
                         "所以不能访问详细的功能、架构和实时状态说明。"
                         "请到“能力中枢”手动启用“自我认知功能”，启用后我再依据真实资料为你介绍。")
             except Exception:
-                return self._execution_notice('capability_unavailable', '能力说明暂时无法读取。', state='failed', fallback="自我认知功能当前不可用，暂时不能读取详细的能力说明。")
+                return self._execution_notice('capability_unavailable', '「自我认知功能」状态暂时无法读取。', state='failed', fallback="自我认知功能当前不可用，暂时不能读取详细的能力说明。")
         self._tool_session_state.begin(route, self._current_request_text)
         self._request_route = route
         from brain.browser_task import BrowserTaskState
@@ -3243,6 +3374,8 @@ class AgentCore:
         )
         self._request_discovered_tool_names: set[str] = set()
         self._requested_capability_sets: set[tuple[str, ...]] = set()
+        if not hasattr(self, "_camera_consent_at"):
+            self._camera_consent_at = 0.0
         with self._tool_audit_lock:
             self._request_tool_audit = []
         self._request_enabled_tool_names: set[str] = set()
@@ -3838,7 +3971,8 @@ class AgentCore:
                 str(item.get("content", "")) for item in self.history[-6:]
             )
             contextual_mcp_tools = [] if route.is_light else select_contextual_external_tools(
-                mcp_tools, _msg_for_match, recent_external_context
+                mcp_tools, _msg_for_match, recent_external_context,
+                capabilities=route.capabilities,
             )
             # 仅当用户明确点名 MCP 时首轮开放，避免整套外部工具常驻。
             selected_skill_tools = [
@@ -4059,10 +4193,11 @@ class AgentCore:
             # 长任务执行引擎已开放时，明确要求把活交给它，而不是用普通工具
             # 一步步硬做（后者会拖很久，还占着对话线程）。
             from brain.request_tool_policy import filter_camera_tools
-            _decision_observation = getattr(self, "_decision_observation", None)
+            _decision_camera, _camera_consent = self._camera_policy_flags()
             all_tools = filter_camera_tools(
                 all_tools, self._current_request_text, manual_forced_tool,
-                decision_observation=bool(_decision_observation and _decision_observation.kind == "camera"))
+                decision_observation=_decision_camera,
+                camera_consent=_camera_consent)
             _execution_tool_names = {"run_execution_task", "resume_execution_task"}
             if "execution" in route.capabilities and any(
                 item.get("function", {}).get("name", "") in _execution_tool_names
@@ -4240,6 +4375,31 @@ class AgentCore:
                     content, reasoning, _, finish = self._collect_stream(
                         stream, on_chunk=on_chunk, on_reasoning=on_reasoning
                     )
+                    if finish == "cancelled":
+                        if self._config_switch_pending and not getattr(self, "_config_switch_retried", False):
+                            self._config_switch_pending = False
+                            self._config_switch_retried = True
+                            self._cancel_event.clear()
+                            try:
+                                self.reload_api_config()
+                            except Exception as exc:
+                                logger.warning("切换 Key 后重载配置失败: %s", exc)
+                            print(f"[配置切换] 已启用新线路 {self._provider}/{self._model}，重跑纯文本回复", flush=True)
+                            # 新流从空重新输出：通知前端丢弃旧流残影并重置增量游标，
+                            # 否则新回复开头会被差分逻辑吞掉、界面残留半句旧文本。
+                            if on_round_start:
+                                on_round_start(1)
+                            if _plain_model_step:
+                                try:
+                                    get_workflow_store().finish_step(
+                                        _plain_model_step, status="cancelled", error="config_switch",
+                                        duration_ms=(time.perf_counter() - _plain_started) * 1000,
+                                    )
+                                except Exception:
+                                    pass
+                            continue
+                        self._config_switch_pending = False
+                        return self._execution_notice('request_cancelled', '已停止本次回复。', state='cancelled', fallback="（已停止本次回复）")
                     _update_prompt_usage_debug(getattr(self, "_last_input_tokens", 0))
                     if _plain_model_step:
                         get_workflow_store().finish_step(
@@ -4594,10 +4754,11 @@ class AgentCore:
                     break
 
             from brain.request_tool_policy import filter_camera_tools
-            _decision_observation = getattr(self, "_decision_observation", None)
+            _decision_camera, _camera_consent = self._camera_policy_flags()
             all_tools = filter_camera_tools(
                 all_tools, self._current_request_text, manual_forced_tool,
-                decision_observation=bool(_decision_observation and _decision_observation.kind == "camera"))
+                decision_observation=_decision_camera,
+                camera_consent=_camera_consent)
             for message in messages:
                 if message.get("_module") == "time":
                     message.update(self._build_realtime_message())
@@ -4678,6 +4839,51 @@ class AgentCore:
                     # 信号；否则每个累计片段都会被当成一条新的“插话回复”。
                     stream, on_chunk=on_chunk, on_reasoning=on_reasoning
                 )
+                if finish == "cancelled":
+                    # 思考中切换了 Key/模型：清掉取消状态、热加载新配置，用同一条
+                    # 用户消息重跑本轮。只重试一次，避免用户连续切换造成死循环。
+                    if self._config_switch_pending and not getattr(self, "_config_switch_retried", False):
+                        self._config_switch_pending = False
+                        self._config_switch_retried = True
+                        self._cancel_event.clear()
+                        try:
+                            self.reload_api_config()
+                        except Exception as exc:
+                            logger.warning("切换 Key 后重载配置失败: %s", exc)
+                        print(f"[配置切换] 已启用新线路 {self._provider}/{self._model}，重跑第{iteration}轮", flush=True)
+                        if on_round_start:
+                            on_round_start(iteration)
+                        # 重跑前撤销本轮已开始的工作流步骤，避免留下失败记录。
+                        if _workflow_model_step:
+                            try:
+                                get_workflow_store().finish_step(
+                                    _workflow_model_step, status="cancelled",
+                                    error="config_switch", duration_ms=(time.time() - _api_start) * 1000,
+                                )
+                            except Exception:
+                                pass
+                        # 在当前轮内重跑，不回退 while 循环：回退会重复执行
+                        # task_run.begin_round()、浏览器/联网状态机 begin_round()
+                        # 以及“任务规划”等系统消息注入。
+                        # 旧工作流步骤已标记 cancelled，这里清零避免收尾时二次 finish。
+                        _workflow_model_step = 0
+                        completion_kwargs.update({
+                            "model": self._model,
+                            "max_tokens": self._max_tokens,
+                            "api_key": self._api_key,
+                            "api_base": self._api_base,
+                        })
+                        _api_start = time.time()
+                        stream = self._complete_chat(completion_kwargs)
+                        content, reasoning, stream_tool_calls, finish = self._collect_stream(
+                            stream, on_chunk=on_chunk, on_reasoning=on_reasoning
+                        )
+                        if finish == "cancelled":
+                            self._config_switch_pending = False
+                            return self._execution_notice('request_cancelled', '已停止本次回复。', state='cancelled', fallback="（已停止本次回复）")
+                    else:
+                        self._config_switch_pending = False
+                        return self._execution_notice('request_cancelled', '已停止本次回复。', state='cancelled', fallback="（已停止本次回复）")
                 _update_prompt_usage_debug(getattr(self, "_last_input_tokens", 0))
                 _api_elapsed = time.time() - _api_start
                 _content_len = len(content) if content else 0

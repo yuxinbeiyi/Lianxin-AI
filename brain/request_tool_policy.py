@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Iterable
 
 from brain.request_context import parse_request_context
@@ -92,6 +93,35 @@ def _normalized_request_text(text: str) -> str:
 CAMERA_TOOLS = frozenset({"capture_from_camera", "look_at_camera"})
 CAMERA_DENIAL = "本轮未获摄像头授权，已阻止拍照。只有明确要求查看摄像头画面或本轮强制选择相机工具时才可采集；普通聊天和报时不需要摄像头。"
 
+# 会话级摄像头授权：用户明确授权后的承接轮（如"再试试"）可继承授权。
+# 只放宽当下相邻对话，绝不永久授权；显式否定与时间窗口都会使其失效。
+CAMERA_CONSENT_TTL_SECONDS = 120.0
+
+
+def camera_consent_granted(request_text: str, *, consent_at: float,
+                           now: float | None = None) -> bool:
+    """会话内是否仍有可继承的摄像头授权。
+
+    ``consent_at`` 为最近一次用户明确授权摄像头的单调时间戳，0 表示从未授权。
+    显式否定立即撤销；超过 TTL 视为失效。只看当前请求文本，不扫描历史引用。
+    """
+    if not consent_at:
+        return False
+    if camera_explicitly_denied(request_text):
+        return False
+    current = time.monotonic() if now is None else now
+    return 0 <= current - consent_at <= CAMERA_CONSENT_TTL_SECONDS
+
+
+def _camera_allowed(text: str, forced_tool: str | None,
+                    decision_observation: bool, camera_consent: bool) -> bool:
+    """摄像头放行的唯一判定：显式否定 > 关键词授权 > 决策观察/会话授权。"""
+    if camera_explicitly_denied(text):
+        return False
+    if camera_access_requested(text, forced_tool):
+        return True
+    return bool(decision_observation or camera_consent)
+
 
 def camera_access_requested(text: str, forced_tool: str | None = None) -> bool:
     request = _normalized_request_text(text).lower()
@@ -137,15 +167,14 @@ def camera_explicitly_denied(text: str) -> bool:
 
 def filter_camera_tools(definitions: Iterable[dict], text: str,
                         forced_tool: str | None = None,
-                        decision_observation: bool = False) -> list[dict]:
+                        decision_observation: bool = False,
+                        camera_consent: bool = False) -> list[dict]:
     """按请求文本过滤摄像头工具。
 
-    decision_observation=True 表示决策模型辅助链路判定本轮需要摄像头观察。
-    此时放行摄像头工具，但仍尊重用户的显式否定（「别用摄像头」永远不授权）。
+    decision_observation=True 表示决策模型判定本轮需要观察；camera_consent=True
+    表示会话内最近一次明确授权仍在有效期内。两者都放行工具，但都尊重显式否定。
     """
-    if decision_observation and not camera_explicitly_denied(text):
-        return list(definitions)
-    if camera_access_requested(text, forced_tool):
+    if _camera_allowed(text, forced_tool, decision_observation, camera_consent):
         return list(definitions)
     return [item for item in definitions
             if item.get("function", {}).get("name", "") not in CAMERA_TOOLS]
@@ -267,12 +296,16 @@ def filter_definitions_for_request(definitions: Iterable[dict], text: str) -> li
 
 def authorize_tool_call(name: str, args: dict, request_text: str,
                         audit: Iterable[dict] | None = None, *,
-                        forced_tool: str | None = None) -> tuple[bool, str]:
+                        forced_tool: str | None = None,
+                        decision_observation: bool = False,
+                        camera_consent: bool = False) -> tuple[bool, str]:
     """执行前进行确定性授权，返回 ``(允许, 给模型的原因)``。"""
     request = _normalized_request_text(request_text)
     lowered = request.lower()
 
-    if name in CAMERA_TOOLS and not camera_access_requested(request_text, forced_tool):
+    if name in CAMERA_TOOLS and not _camera_allowed(
+        request_text, forced_tool, decision_observation, camera_consent
+    ):
         return False, CAMERA_DENIAL
 
     if name in BROWSER_TOOLS:

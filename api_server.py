@@ -1267,38 +1267,62 @@ class LianxinBridge:
             return panel.test_action(body)
         if action not in {"save", "profile-save", "profile-apply", "profile-delete"}:
             raise LookupError("未知 API 配置操作")
-        if not self._chat_lock.acquire(blocking=False):
-            raise panel.ApiConfigConflict("莲心正在回复，请等本轮结束后再修改 API 配置")
-        try:
-            result = panel.mutate(action, body)
-            warnings = []
-            if action in {"save", "profile-apply"}:
-                try:
-                    with self._lock:
-                        if self._agent is not None:
-                            self._agent.reload_api_config()
-                except Exception:
-                    warnings.append("配置已保存；当前聊天连接重载失败，请重启莲心生效")
-                # 视觉后端切换：清掉旧后端熔断，切回 API 时结束由莲心启动的 Ollama。
-                try:
-                    from brain.vision import reset_vision_circuit
-                    reset_vision_circuit()
-                    new_provider = str(
-                        result["sections"]["siliconflow"].get("provider") or "api"
-                    ).strip().lower()
-                    if new_provider != "ollama":
-                        from brain import ollama_local
-                        ollama_local.stop()  # 只结束莲心托管的实例，外部服务不动
-                except Exception:
-                    pass
-            if action == "save" and "qq_bridge" in body.get("sections", {}):
-                try:
-                    self.reload_qq()
-                except Exception:
-                    warnings.append("QQ 配置已保存；运行中重载失败，请重新连接 QQ")
-            return {**result, "warnings": warnings}
-        finally:
-            self._chat_lock.release()
+        # 思考中也允许切换：不再用 _chat_lock 硬拒绝。配置写盘由 panel 自己的锁 +
+        # revision 校验保护；若此刻有请求在跑，落盘后通知工作线程改用新线路重跑本轮。
+        # 这样用户遇到中转站卡顿时，可以立即切 Key 继续对话，而不必等满 120s 超时。
+        was_busy = bool(self._busy)
+        with self._lock:
+            agent = self._agent
+        resend_text = ""
+        if was_busy and agent is not None:
+            try:
+                history = getattr(agent, "history", []) or []
+                if history and str(history[-1].get("role") or "") == "user":
+                    resend_text = str(history[-1].get("content") or "")[:500]
+            except Exception:
+                resend_text = ""
+        result = panel.mutate(action, body)
+        warnings = []
+        if action in {"save", "profile-apply"}:
+            try:
+                with self._lock:
+                    if self._agent is not None:
+                        self._agent.reload_api_config()
+            except Exception:
+                warnings.append("配置已保存；当前聊天连接重载失败，请重启莲心生效")
+            # 视觉后端切换：清掉旧后端熔断，切回 API 时结束由莲心启动的 Ollama。
+            try:
+                from brain.vision import reset_vision_circuit
+                reset_vision_circuit()
+                new_provider = str(
+                    result["sections"]["siliconflow"].get("provider") or "api"
+                ).strip().lower()
+                if new_provider != "ollama":
+                    from brain import ollama_local
+                    ollama_local.stop()  # 只结束莲心托管的实例，外部服务不动
+            except Exception:
+                pass
+        if action == "save" and "qq_bridge" in body.get("sections", {}):
+            try:
+                self.reload_qq()
+            except Exception:
+                warnings.append("QQ 配置已保存；运行中重载失败，请重新连接 QQ")
+        # 若保存/切换发生在思考中：打断旧流并要求工作线程用新线路重跑本轮。
+        # 必须在 reload_api_config 之后发信号，确保重跑读到的是新 Key。
+        resumed = False
+        if was_busy and action in {"save", "profile-apply"} and agent is not None:
+            try:
+                agent.request_config_switch_retry()
+                resumed = True
+                warnings.append("已在思考中切换线路，正在用新 Key 重新回复刚才那条消息")
+            except Exception as exc:
+                warnings.append(f"新线路已保存，但自动重发失败：{exc}；请手动重新发送")
+        return {
+            **result,
+            "warnings": warnings,
+            "interruptedWhileThinking": bool(resumed),
+            "resendText": resend_text if resumed else "",
+        }
 
     def history_request(self, method, action, query, body):
         from utils.history_panel import HistoryConflict, confirmed, selected_ids, session_id, valid_date

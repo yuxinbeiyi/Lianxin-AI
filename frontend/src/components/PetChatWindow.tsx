@@ -49,6 +49,8 @@ export function PetChatWindow() {
   const settingsRef = useRef(DEFAULT_VALUES);
   const scaleFactorRef = useRef(1);
   const sendingRef = useRef(false);
+  // 思考中允许连续发送：每次发送递增代号，旧请求的回复/错误不得覆盖新会话状态。
+  const sendGenerationRef = useRef(0);
   const sessionIdRef = useRef<number | null>(null);
   const cursorRef = useRef(0);
   const baselineRef = useRef(false);
@@ -197,7 +199,18 @@ export function PetChatWindow() {
 
   const send = async () => {
     const text = draftRef.current.trim();
-    if (!text || sendingRef.current) return;
+    if (!text) return;
+    // 新消息打断旧回复：先发取消信号，让后端中止正在生成的那一轮；
+    // 再递增代号，使旧请求的迟到回复/错误不会污染当前会话。
+    const generation = ++sendGenerationRef.current;
+    if (sendingRef.current) {
+      void lianxinApi.cancelChat().catch(() => undefined);
+      if (typingTimer.current) {
+        clearInterval(typingTimer.current);
+        typingTimer.current = null;
+      }
+      void lianxinApi.stopSpeaking().catch(() => undefined);
+    }
     setDraft("");
     draftRef.current = "";
     setSending(true);
@@ -208,10 +221,12 @@ export function PetChatWindow() {
     emitState({ kind: "thinking", active: true, state: (await behaviorState({ event: "thinking" }))?.state });
     try {
       const result = await lianxinApi.petChat(text);
+      if (generation !== sendGenerationRef.current) return;
       const content = String(result?.message?.content || "").trim();
       if (!content) throw new Error("莲心没有返回内容");
       await displayReply(content, { speak: true, self: true, userText: text });
     } catch (cause) {
+      if (generation !== sendGenerationRef.current) return;
       const pending = pendingReplyRef.current as { text: string; at: number } | null;
       if (pending?.text) {
         // 兜底回复没有可用的用户原话，cue 退化为只靠回复里的情绪标签判定。
@@ -223,6 +238,8 @@ export function PetChatWindow() {
         setStatusActive(false);
       }
     } finally {
+      // 旧请求不得复位“思考中”状态，否则会把新请求的状态误清掉。
+      if (generation !== sendGenerationRef.current) return;
       sendingRef.current = false;
       setSending(false);
       emitState({ kind: "thinking", active: false });
@@ -453,7 +470,6 @@ export function PetChatWindow() {
           placeholder="说点什么吧（Enter 发送，Shift+Enter 换行）"
           onChange={(event) => { setDraft(event.target.value); draftRef.current = event.target.value; }}
           onKeyDown={onKeyDown}
-          disabled={sending}
         />
         <div className="pet-chat-bar">
           <span className={`pet-chat-status${statusActive ? " is-active" : ""}`}>● {status}</span>
@@ -470,8 +486,8 @@ export function PetChatWindow() {
           <button className="pet-chat-btn" onClick={() => void toggleMute()} title={muted ? "已静音，点击取消静音" : "点击静音"} aria-label="静音">
             {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
           </button>
-          <button className="pet-chat-send" onClick={() => void send()} disabled={sending || !draft.trim()}>
-            {sending ? "…" : <><Send size={13} />发送</>}
+          <button className="pet-chat-send" onClick={() => void send()} disabled={!draft.trim()} title={sending ? "发送并打断当前回复" : "发送"}>
+            <Send size={13} />发送
           </button>
         </div>
       </div>

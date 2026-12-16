@@ -27,6 +27,8 @@ def _denied(agent, route, disable_tools, recall_plan, disabled_tools):
         return "cancelled"
     if not config["enabled"]:
         return "disabled"
+    if not config.get("activation_enabled", True):
+        return "item_disabled"
     if (route.mode != RequestMode.CHAT_LIGHT or recall_plan is not None
             or getattr(agent, "_background_recall_plan", None) is not None
             or getattr(agent, "_memory_injected_count", 0)

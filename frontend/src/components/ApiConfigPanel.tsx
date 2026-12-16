@@ -103,7 +103,12 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
   });
   const save = () => run("正在保存并应用…", async () => {
     const updated = await lianxinApi.saveApiConfig("save", { ...payload(), name: selectedProfile });
-    accept(updated); setNotice("配置已保存并应用，不会重建当前会话"); setError((updated.warnings || []).join("；"));
+    accept(updated);
+    setNotice(updated.interruptedWhileThinking
+      ? "新线路已生效，莲心正在用新 Key 重新回复刚才那条消息"
+      : "配置已保存并应用，不会重建当前会话");
+    // “思考中切换并自动重发”属于正常提示，不当作错误显示。
+    setError((updated.warnings || []).filter((item) => !item.includes("正在用新 Key")).join("；"));
     // 保存后刷新本地视觉状态，让「需要让新设置生效」之类的提示及时出现。
     if (updated.sections.siliconflow.provider === "ollama") {
       try { setVisionState(await lianxinApi.visionOllama("status")); } catch { setVisionState(null); }
@@ -139,8 +144,10 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
       setSelectedProfile(action === "profile-delete" ? "" : name); setProfileName(action === "profile-delete" ? "" : name);
       setSourceProfile(action === "profile-save" ? name : "");
       if (action !== "profile-save") { setClearSecrets(clearSecrets.filter((identifier) => !identifier.startsWith("deepseek."))); setVisible({}); setRevealed({}); setModels([]); }
-      setNotice(action === "profile-apply" ? "已切换到所选档案；当前会话和其它草稿均保留" : action === "profile-save" ? "档案已保存；运行线路未切换" : "档案已删除；运行中的连接参数保留");
-      setError((updated.warnings || []).join("；"));
+      setNotice(updated.interruptedWhileThinking
+        ? "已切换到所选档案，莲心正在用新 Key 重新回复刚才那条消息"
+        : action === "profile-apply" ? "已切换到所选档案；当前会话和其它草稿均保留" : action === "profile-save" ? "档案已保存；运行线路未切换" : "档案已删除；运行中的连接参数保留");
+      setError((updated.warnings || []).filter((item) => !item.includes("正在用新 Key")).join("；"));
     });
   };
   const test = (kind: "connection" | "image" | "video") => {
@@ -222,14 +229,14 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
   if (draft && !times.includes(String(draft.sections.qweather.remind_time))) times.push(String(draft.sections.qweather.remind_time));
 
   return <div className="global-settings-overlay api-config-overlay"><div className="global-settings-shell">
-    <header className="global-settings-header"><div><div className="eyebrow">CONNECTIONS / API KEY</div><h2>API Key</h2><p>管理聊天、视觉、创作与天气连接 · 草稿不会自动切换线路</p></div><button type="button" className="global-settings-close" data-settings-close aria-label="关闭 API Key" onClick={close}><X size={18} /></button></header>
+    <header className="global-settings-header"><div><div className="eyebrow">CONNECTIONS / API KEY</div><h2>API Key</h2><p>管理聊天、视觉、创作与天气连接 · 思考中也能切换，立即用新线路重发</p></div><button type="button" className="global-settings-close" data-settings-close aria-label="关闭 API Key" onClick={close}><X size={18} /></button></header>
     <div className="api-config-current"><KeyRound size={14} /><span>当前生效：{saved ? `${providers.find((item) => item.id === liveProvider)?.label} · ${liveModel}${saved.activeProfile && liveProvider === "deepseek" ? ` · 档案 ${saved.activeProfile}` : ""}` : "正在读取…"}</span>{saved && <small>{liveProvider === "local" ? "本地免 Key" : saved.sections[liveProvider === "agnes" ? "agnes" : "deepseek"].api_key_set ? "密钥已配置" : "未配置密钥"}</small>}{dirty && <b>有未应用草稿</b>}</div>
     <div className="global-settings-body"><nav className="global-settings-nav" aria-label="API 配置分组">{groups.map((item) => <button key={item.id} type="button" className={active === item.id ? "is-active" : ""} aria-current={active === item.id ? "page" : undefined} onClick={() => { setActive(item.id); if (contentRef.current) contentRef.current.scrollTop = 0; }}><span>{item.label}</span><ChevronRight size={14} /></button>)}</nav>
       <main className="global-settings-content" ref={contentRef}>
         {!draft ? <p className="api-config-help">{error ? "配置未载入，请重新加载；不会覆盖已有配置。" : "正在读取本地配置…"}</p> : <fieldset className="api-config-fields" disabled={!!busy}>
           <div className="global-settings-group-title"><span>{String(groups.findIndex((item) => item.id === active) + 1).padStart(2, "0")}</span><h2>{group.label}</h2></div><p className="api-config-help">{group.hint}</p>
           {active === "chat" && <>
-            <Card title="聊天提供商" hint="选择仅修改草稿；保存应用后，下一轮聊天使用新线路。"><div className="api-config-providers" role="group" aria-label="聊天提供商">{providers.map((item) => <button type="button" key={item.id} aria-pressed={provider === item.id} className={provider === item.id ? "is-active" : ""} onClick={() => patch("deepseek", "provider", item.id)}><strong>{item.label}</strong><small>{item.detail}</small></button>)}</div></Card>
+            <Card title="聊天提供商" hint="选择仅修改草稿；保存应用后立即使用新线路。若莲心正在思考，会自动中断并用新 Key 重发刚才那条消息。"><div className="api-config-providers" role="group" aria-label="聊天提供商">{providers.map((item) => <button type="button" key={item.id} aria-pressed={provider === item.id} className={provider === item.id ? "is-active" : ""} onClick={() => patch("deepseek", "provider", item.id)}><strong>{item.label}</strong><small>{item.detail}</small></button>)}</div></Card>
             {provider === "deepseek" && <>
               <Card title="云端配置档案" hint="载入、保存档案和切换生效是三个不同动作；切换不清空聊天记录。"><label className="global-settings-field"><span>选择档案</span><select value={selectedProfile} onChange={(event) => selectProfile(event.target.value)}><option value="">手动配置 / 当前参数</option>{draft.profiles.map((profile) => <option key={profile.name} value={profile.name}>{profile.name}{saved?.activeProfile === profile.name ? "（当前生效）" : ""}</option>)}</select></label><label className="global-settings-field"><span>新建 / 覆盖档案名</span><input maxLength={100} value={profileName} placeholder="为这条云端线路命名" onChange={(event) => setProfileName(event.target.value)} /></label><div className="api-config-actions"><button type="button" onClick={() => profileAction("profile-save")}>保存为档案</button><button type="button" className="is-primary" disabled={!selectedProfile} onClick={() => profileAction("profile-apply")}>切换并生效</button><button type="button" className="is-danger" disabled={!selectedProfile} onClick={() => profileAction("profile-delete")}>删除档案</button></div></Card>
               <Card title="DeepSeek / 自定义兼容 API" hint="密钥默认隐藏；留空保留当前密钥，若载入档案则保留该档案密钥。">{secret("deepseek")}{field("deepseek", "base_url", "Base URL")}{field("deepseek", "model", "模型名称")}{select("deepseek", "api_format", "API 格式", [["openai", "OpenAI 兼容"], ["anthropic", "Anthropic 原生"]])}{field("deepseek", "max_tokens", "最大输出 tokens", { number: true, min: 512, max: 32768, step: 512 })}{modelPicker()}</Card>

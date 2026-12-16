@@ -14,6 +14,11 @@ from brain.decision_client import DecisionClient, DecisionError
 from brain.memory_query import recall_followup, recall_subjects, recall_terms
 from brain.request_context import parse_request_context
 from brain.request_router import CAPABILITY_TO_TOOLS, RequestMode, RequestRoute, is_verifiable_recall_request
+from brain.decision_intent import ACTION_DOMAIN, apply_intent, evaluate_intent, wants_intent_decision
+from brain.decision_state import (
+    STATE_ACTION, STATE_TYPE, apply_state_write, evaluate_state_write,
+    regex_state_fallback, state_summary, state_text,
+)
 from brain.background_recall import BackgroundRecallPlan
 from brain.weather_background import WEATHER_LOCATION_ADAPTER, _weather_context, weather_background_state, weather_location_followup
 
@@ -130,6 +135,8 @@ def prepare_recall(agent, route: RequestRoute, *, disable_tools: bool, on_activi
     agent._request_decision_client = None
     agent._request_decision_choice = None
     agent._decision_observation = None
+    agent._decision_state_write = None
+    agent._decision_state_outcome = None
     context = parse_request_context(getattr(agent, "_raw_request_text", ""))
 
     # ── 共同门槛：任何一路 d3 调用都必须满足 ──
@@ -141,21 +148,54 @@ def prepare_recall(agent, route: RequestRoute, *, disable_tools: bool, on_activi
         or context.is_quote_ack or context.has_image_blocks
         or not context.active_text.strip() or len(context.active_text) > 1600
     )
+    # ── 当前状态写入：勾选时前段正则已让位，d3 不可用必须回退正则，避免整轮漏写 ──
+    def _state_fallback():
+        if not getattr(agent, "_state_write_by_decision", False):
+            return
+        if getattr(agent, "_state_write_source", None):
+            return
+        if getattr(agent, "_request_memory_writes_blocked", False):
+            return
+        outcome = regex_state_fallback(agent, getattr(agent, "_raw_request_text", ""))
+        agent._decision_state_outcome = outcome
+        agent._state_write_source = "regex_fallback" if outcome.get("applied") else "regex_fallback_no_match"
+        _record(agent, "decision_state_write", source="regex_fallback", **outcome)
+
     if common_blocked:
+        _state_fallback()
         return route, None
 
-    # ── 专属门槛一：观察判断是否需要并入本轮 ──
+    # ── 决策事项门控：五项各自独立，勾选才由 d3 判断，否则沿用原链路 ──
     want_observation = bool(config.get("observation_enabled"))
-
-    # ── 专属门槛二：next_step 是否用于内部记忆召回 ──
     allowed = request_tool_allowlist(context.routing_text)
     want_recall = (
-        route.mode in {RequestMode.CHAT_LIGHT, RequestMode.CHAT_MEMORY}
+        bool(config.get("recall_enabled", True))
+        and route.mode in {RequestMode.CHAT_LIGHT, RequestMode.CHAT_MEMORY}
         and not is_verifiable_recall_request(context.active_text)
         and get_builtin_tool_config().get("search_graph_memory", True)
         and not (allowed is not None and "search_graph_memory" not in allowed)
     )
-    if not want_observation and not want_recall:
+    # 记忆联想依赖 next_step=reply；记忆检索关闭时仍需这道题来触发联想。
+    want_next_step_for_activation = (
+        bool(config.get("activation_enabled", True))
+        and not want_recall
+        and route.mode == RequestMode.CHAT_LIGHT
+        and not is_verifiable_recall_request(context.active_text)
+    )
+    want_intent = wants_intent_decision(
+        route, context.routing_text,
+        enabled=bool(config.get("intent_enabled")),
+        strict=bool(config.get("strict_intent_enabled")),
+        already_deciding=want_observation or want_recall or want_next_step_for_activation,
+    )
+    # 状态写入事项：勾选后由 d3 判断写入/更新/结束，关闭则沿用前段正则。
+    want_state = (
+        bool(config.get("state_write_enabled"))
+        and bool(getattr(agent, "_state_write_by_decision", False))
+        and not getattr(agent, "_request_memory_writes_blocked", False)
+    )
+    if not any((want_observation, want_recall, want_next_step_for_activation, want_intent, want_state)):
+        _state_fallback()
         return route, None
 
     recent = []
@@ -183,6 +223,16 @@ def prepare_recall(agent, route: RequestRoute, *, disable_tools: bool, on_activi
         except Exception:
             logger.debug("Current location state unavailable", exc_info=True)
         state.update(weather_state)
+    # 状态题需要知道现有状态，才能区分「新增 / 更新 / 结束」。
+    if want_state:
+        try:
+            from brain.current_state import list_current_states
+            state["current_states"] = state_summary(list_current_states())
+        except Exception:
+            logger.debug("Current states for decision unavailable", exc_info=True)
+            state["current_states"] = []
+        # 正文用 routing_text（已剥离引用与识图描述），保留用户原话措辞。
+        state["state_text"] = state_text(context.routing_text)
     subjects = recall_subjects(context.active_text)
     topic = getattr(agent, "_recall_topic", {})
     session_id = getattr(agent, "_session_id", None)
@@ -214,17 +264,62 @@ def prepare_recall(agent, route: RequestRoute, *, disable_tools: bool, on_activi
         client.authorized = decision_authorized
         client.deadline = min(client.deadline, agent._request_decision_deadline)
         client.on_event = lambda event: _decision_activity(agent, event, on_activity)
-        # ── 两问合一：一次 decide 同时拿到「下一步」与「观察需求」──
-        questions = dict(NEXT_STEP) if want_recall else {}
+        # ── 多问合一：按勾选事项组合题目，只发一次 decide ──
+        questions = {}
+        if want_recall or want_next_step_for_activation:
+            questions.update(NEXT_STEP)
         if want_observation:
             questions.update(OBSERVATION_QUESTION)
+        if want_intent:
+            questions.update(ACTION_DOMAIN)
+        if want_state:
+            questions.update(STATE_ACTION)
+            questions.update(STATE_TYPE)
         answers = client.decide(state, questions)
     except DecisionError as exc:
         from utils import bridge_log
         bridge_log.log("决策中枢", f"未取得有效决策，回退原有链路：{exc}")
         _record(agent, "decision_fallback", reason=str(exc), provider=config.get("provider", "api"))
+        _state_fallback()
         return route, None
     agent._request_decision_client = client
+
+    # ── 意图答案解析：失败只保留关键词路由，不影响其他事项 ──
+    if want_intent:
+        try:
+            intent = evaluate_intent(answers)
+            _record(agent, "decision_intent", domain=intent.domain,
+                    confidence=round(intent.confidence, 3), reason=intent.reason)
+            route = apply_intent(route, intent, context.routing_text,
+                                 strict=bool(config.get("strict_intent_enabled")))
+            if on_activity:
+                on_activity(f"decision:intent:{intent.domain}:{intent.reason}")
+        except Exception as exc:
+            logger.debug("Decision intent parse unavailable: %s", type(exc).__name__)
+
+    # ── 当前状态答案解析：接受则由后端确定性写入；失败/低置信回退正则 ──
+    if want_state:
+        try:
+            decision = evaluate_state_write(answers)
+            agent._decision_state_write = decision
+            _record(agent, "decision_state_write", action=decision.action,
+                    state_type=decision.state_type, confidence=round(decision.confidence, 3),
+                    reason=decision.reason)
+            if decision.accepted:
+                outcome = apply_state_write(agent, decision, state["state_text"])
+                agent._decision_state_outcome = outcome
+                agent._state_write_source = "d3"
+                _record(agent, "decision_state_applied",
+                        source="d3", operation=outcome["operation"],
+                        state_id=outcome.get("state_id"), action=decision.action,
+                        state_type=decision.state_type)
+                if on_activity:
+                    on_activity(f"decision:state:{decision.action}")
+            else:
+                _state_fallback()
+        except Exception as exc:
+            logger.debug("Decision state write parse unavailable: %s", type(exc).__name__)
+            _state_fallback()
 
     # ── 观察答案解析（失败只降级为「不观察」，绝不阻断 next_step）──
     if want_observation:
@@ -239,8 +334,16 @@ def prepare_recall(agent, route: RequestRoute, *, disable_tools: bool, on_activi
         except Exception as exc:
             logger.debug("Decision observation parse unavailable: %s", type(exc).__name__)
 
-    # ── 本轮不需要召回时，观察判断已完成，直接返回 ──
+    # ── 本轮不用于召回时，只记录 next_step 供记忆联想消费，然后返回 ──
     if not want_recall:
+        if want_next_step_for_activation:
+            try:
+                answer = answers["next_step"]
+                agent._request_decision_choice = answer["choice"]
+                _record(agent, "decision_route", choice=answer["choice"],
+                        probabilities=answer["probabilities"])
+            except (KeyError, TypeError):
+                pass
         return route, None
 
     answer = answers["next_step"]

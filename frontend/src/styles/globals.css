@@ -434,13 +434,6 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
 .music-settings-body { flex: 1; overflow: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 16px; }
 .music-settings-block { display: flex; flex-direction: column; gap: 8px; }
 .music-settings-label { font-size: 12px; color: var(--lx-text-muted); }
-.music-wallpaper-strip { display: flex; gap: 10px; flex-wrap: wrap; }
-.music-wallpaper-item { display: flex; flex-direction: column; align-items: center; gap: 5px; width: 92px; padding: 6px 6px 8px; color: var(--lx-text-muted); border: 1px solid var(--lx-border); border-radius: 12px; background: rgba(25, 49, 57, .4); cursor: pointer; transition: border-color .15s, background .15s, transform .1s; }
-.music-wallpaper-item:hover { border-color: var(--lx-border-strong); background: rgba(105, 215, 195, .08); }
-.music-wallpaper-item.is-active { color: var(--lx-accent); border-color: var(--lx-accent); background: rgba(105, 215, 195, .12); box-shadow: 0 0 0 1px rgba(105, 215, 195, .4); }
-.music-wallpaper-item img { width: 100%; height: 56px; object-fit: cover; border-radius: 8px; background: #0a1a22; }
-.music-wallpaper-item em { font-style: normal; font-size: 11px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.music-wallpaper-default { display: grid; place-items: center; width: 100%; height: 56px; color: var(--lx-text-muted); border: 1px dashed var(--lx-border-strong); border-radius: 8px; background: rgba(105, 215, 195, .05); }
 .music-settings-row { display: flex; align-items: center; gap: 12px; }
 .music-settings-row > span { flex: 0 0 auto; width: 96px; font-size: 13px; color: var(--lx-text-muted); }
 .music-settings-row input[type="range"] { flex: 1; min-width: 0; accent-color: var(--lx-accent); cursor: pointer; }

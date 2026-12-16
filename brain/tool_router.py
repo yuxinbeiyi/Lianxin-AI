@@ -10,9 +10,9 @@
   平时不常驻注入。
 """
 
-from typing import List, Dict, Set, Tuple
+from typing import Iterable, List, Dict, Set, Tuple
 
-from brain.request_router import RequestRoute
+from brain.request_router import CAPABILITY_TO_MCP_SERVICES, RequestRoute
 
 # ── 核心工具（始终加载完整定义）────────────────────────────
 CORE_TOOLS: Set[str] = {
@@ -302,8 +302,8 @@ def dedupe_tool_definitions(tools: List[dict]) -> List[dict]:
 # 音乐类 MCP 服务：用户说“听歌/音乐/网易云/切歌”等时注入，不要求点名服务名
 _MUSIC_SERVICES = {"netease_music"}
 _MUSIC_KEYWORDS = (
-    "听歌", "音乐", "网易云", "点歌", "切歌", "换歌", "换一首", "放歌", "放首", "放一首", "播放",
-    "来一首", "点播", "听一首", "暂停", "下一首", "上一首", "音量", "歌单", "歌词", "一起听",
+    "听歌", "音乐", "网易云", "点歌", "点一首", "点首", "给我点", "切歌", "换歌", "换一首", "放歌", "放首", "放一首", "播放",
+    "来一首", "来首", "点播", "听一首", "暂停", "下一首", "上一首", "音量", "歌单", "歌词", "一起听",
     # 口语化评价：用户点评当前播放的歌时也要拿到听歌上下文
     "这首歌", "这歌", "那首歌", "歌怎么样", "歌好听", "歌不错", "歌难听", "什么歌", "哪首歌",
     "评价一下当前", "点评一下当前",
@@ -311,8 +311,13 @@ _MUSIC_KEYWORDS = (
 
 
 def select_contextual_external_tools(definitions: List[dict], current_text: str,
-                                     recent_context: str = "") -> List[dict]:
-    """只在当前请求点名服务、命中音乐关键词、或明确承接上一轮服务建议时注入 MCP。"""
+                                     recent_context: str = "",
+                                     capabilities: Iterable[str] = ()) -> List[dict]:
+    """点名服务、关键词命中、能力组命中或承接上一轮建议时注入 MCP。
+
+    capabilities 来自本轮路由（可能由决策事项补充），只决定「候选集」，
+    用户禁用工具、owner scope 与请求策略仍在调用端最终把关。
+    """
     current = str(current_text or "").lower()
     recent = str(recent_context or "").lower()
     continuation = any(token in current for token in (
@@ -320,6 +325,9 @@ def select_contextual_external_tools(definitions: List[dict], current_text: str,
         "go ahead", "try it",
     ))
     music_intent = any(kw in current for kw in _MUSIC_KEYWORDS)
+    capability_services: Set[str] = set()
+    for capability in capabilities or ():
+        capability_services.update(CAPABILITY_TO_MCP_SERVICES.get(capability, ()))
     selected = []
     for item in definitions:
         name = item.get("function", {}).get("name", "").lower()
@@ -327,9 +335,10 @@ def select_contextual_external_tools(definitions: List[dict], current_text: str,
         service = parts[1] if len(parts) >= 3 and parts[0] == "mcp" else ""
         if not service:
             continue
-        if service in _MUSIC_SERVICES and music_intent:
-            selected.append(item)
-        elif service in current or (continuation and service in recent):
+        if (service in capability_services
+                or service in _MUSIC_SERVICES and music_intent
+                or service in current
+                or continuation and service in recent):
             selected.append(item)
     return selected
 

@@ -1179,9 +1179,19 @@ DECISION_API_MODELS = {
 
 _DECISION_DEFAULTS = {
     "enabled": False,
-    # 决策模型辅助链路下：由 d3 判断本轮是否需要摄像头/截屏观察，并把观察工具递给主模型。
-    # 独立开关，默认关闭；不改变「原有记忆决策链路」的授权规则。
+    # ── 决策事项：以下开关仅在 enabled=True 且通道授权通过时生效 ──
+    # 由 d3 判断本轮是否需要摄像头/截屏观察，并把观察工具递给主模型。
     "observation_enabled": False,
+    # 由 d3 判断回复前是否需要查询内部记忆；关闭则沿用关键词能力路由。
+    "recall_enabled": True,
+    # 由 d3 判断用户意图领域并补充/纠正能力路由（点歌最容易漏判）；默认关闭以稳妥上线。
+    "intent_enabled": False,
+    # 严格模式：所有疑似动作请求都先问 d3；关闭时只判模糊请求与已触发 d3 的请求。
+    "strict_intent_enabled": False,
+    # 由 d3 在轻聊场景下挑选一条相关记忆做主动联想；关闭则不做该联想。
+    "activation_enabled": True,
+    # 由 d3 判断是否写入/更新棱镜记忆系统的「当前状态」；关闭则沿用确定性正则提取。
+    "state_write_enabled": False,
     "provider": "api",
     "api_model": "vllm-sr/d3-ultra",
     "api_fallback_enabled": True,
@@ -1209,7 +1219,9 @@ def get_decision_config() -> dict:
             result[key] = os.environ[variable].strip().lower() in {"1", "true", "yes"}
         else:
             result[key] = result[key] is True
-    result["observation_enabled"] = result["observation_enabled"] is True
+    for key in ("observation_enabled", "recall_enabled", "intent_enabled",
+                "strict_intent_enabled", "activation_enabled", "state_write_enabled"):
+        result[key] = result[key] is True
     for key, maximum in (("timeout_seconds", 15), ("budget_seconds", 30)):
         try:
             value = float(result[key])
