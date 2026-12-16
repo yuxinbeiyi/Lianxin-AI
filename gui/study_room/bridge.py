@@ -118,14 +118,14 @@ class StudyRoomBridge(QObject):
         weekdays = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
         lunar = "农历日期不可用"
         try:
-            from zhdate import ZhDate
-            value = ZhDate.from_datetime(now)
+            from lunar_lite import solar_to_lunar
+            value = solar_to_lunar(now)
             months = ("", "正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊")
             days = ("", "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
                     "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
                     "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十")
-            prefix = "闰" if getattr(value, "is_leap", getattr(value, "leap_month", False)) else ""
-            lunar = f"农历{prefix}{months[value.lunar_month]}月{days[value.lunar_day]}"
+            prefix = "闰" if value.is_leap_month else ""
+            lunar = f"农历{prefix}{months[value.month]}月{days[value.day]}"
         except Exception:
             pass
         return {"time": now.strftime("%H:%M"), "date": f"{now.year}年{now.month}月{now.day}日",
