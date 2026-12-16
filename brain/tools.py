@@ -3710,7 +3710,7 @@ def get_current_time(format: str = "full") -> str:
     date_str = now.strftime("%Y年%m月%d日")
     time_str = now.strftime("%H:%M:%S")
     
-    # 获取农历信息（需要 zhdate 库）
+    # 获取农历信息（需要 lunar-lite 库）
     lunar_info = _get_lunar_info(now)
     
     # 获取节假日信息（需要 chinese_calendar 库）
@@ -3738,13 +3738,13 @@ def get_current_time(format: str = "full") -> str:
 def _get_lunar_info(dt: datetime) -> Optional[str]:
     """获取农历日期信息，返回格式如 '甲辰年腊月初三'。"""
     try:
-        from zhdate import ZhDate
-        lunar = ZhDate.from_datetime(dt)
-        lunar_month = lunar.lunar_month
-        lunar_day = lunar.lunar_day
-        lunar_year = lunar.lunar_year
+        from lunar_lite import solar_to_lunar
+        lunar = solar_to_lunar(dt)
+        lunar_month = lunar.month
+        lunar_day = lunar.day
+        lunar_year = lunar.year
         
-        month_str = f"闰{lunar_month}月" if lunar.is_leap else f"{lunar_month}月"
+        month_str = f"闰{lunar_month}月" if lunar.is_leap_month else f"{lunar_month}月"
         
         return f"{lunar_year}年{month_str}{lunar_day}日"
     except ImportError:
