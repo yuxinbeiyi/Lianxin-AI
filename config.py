@@ -44,21 +44,6 @@ _GITHUB_DEFAULTS = {
     "content_preview_chars": 4000,
 }
 
-# ── 图片生成默认值 ─────────────────────────────────────────
-_IMAGE_GEN_DEFAULTS = {
-    "provider":       "agnes",  # "agnes" | "siliconflow"
-    "enabled":        True,
-    "model":          "agnes-image-2.5-flash",
-    "agnes_api_key":  "",  # 生图专用 Key；为空时兼容回退到 Agnes 聊天 Key
-    "default_size":   "1024x1024",
-    "default_quality": "standard",
-    "send_quality":   False,   # 保留旧配置字段，但 Agnes 生图不会发送 quality
-    "save_dir":       "",
-    "siliconflow_model": "Kwai-Kolors/Kolors",
-    "num_inference_steps": 20,
-    "guidance_scale": 7.5,
-}
-
 # ── SiliconFlow 视觉 API 默认值 ────────────────────────────
 _SILICONFLOW_DEFAULTS = {
     "api_key":       "",
@@ -371,46 +356,6 @@ def save_github_config(config: dict):
     """保存 GitHub Skill 配置。"""
     full = _load_full_config()
     full["github"] = config
-    _save_full_config(full)
-
-
-def get_image_gen_config() -> dict:
-    """读取图片生成配置，旧配置默认使用 Agnes。"""
-    full = _load_full_config()
-    ig = full.get("image_gen", {})
-    return {k: ig.get(k, v) for k, v in _IMAGE_GEN_DEFAULTS.items()}
-
-
-def save_image_gen_config(config: dict):
-    """保存图片生成配置（仅更新 image_gen 部分）。"""
-    full = _load_full_config()
-    full["image_gen"] = config
-    _save_full_config(full)
-
-
-# ── Agnes 视频生成默认值 ──────────────────────────────────
-_VIDEO_GEN_DEFAULTS = {
-    "enabled":           True,
-    "model":             "agnes-video-v2.0",
-    "default_duration":  5,
-    "default_frame_rate": 24,
-    "default_width":     1152,
-    "default_height":    768,
-    "save_dir":          "",
-}
-
-
-def get_video_gen_config() -> dict:
-    """读取 Agnes 视频生成配置，缺失字段用默认值补全。"""
-    full = _load_full_config()
-    vg = full.get("video_gen", {})
-    return {k: vg.get(k, v) for k, v in _VIDEO_GEN_DEFAULTS.items()}
-
-
-def save_video_gen_config(config: dict):
-    """保存 Agnes 视频生成配置（仅更新 video_gen 部分）。"""
-    full = _load_full_config()
-    full["video_gen"] = config
     _save_full_config(full)
 
 

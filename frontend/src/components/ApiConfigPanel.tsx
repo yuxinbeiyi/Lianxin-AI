@@ -7,8 +7,6 @@ const groups = [
   { id: "chat", label: "聊天 API", hint: "提供商、连接参数与配置档案" },
   { id: "qq_bridge", label: "NapCat QQ", hint: "QQ 桥接与主人信息" },
   { id: "siliconflow", label: "环境感知", hint: "云端 API 或本地 Ollama 多模态切换" },
-  { id: "image_gen", label: "创作生图", hint: "图片生成与共享凭据" },
-  { id: "video_gen", label: "创作视频", hint: "视频生成与帧数设置" },
   { id: "qweather", label: "和风天气", hint: "天气服务与主动提醒" },
 ] as const;
 type Group = typeof groups[number]["id"];
@@ -150,11 +148,10 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
       setError((updated.warnings || []).filter((item) => !item.includes("正在用新 Key")).join("；"));
     });
   };
-  const test = (kind: "connection" | "image" | "video") => {
-    if (kind !== "connection" && !window.confirm(`将使用当前草稿实际生成${kind === "image" ? "图片" : "视频"}，可能产生费用，并保存到本地。是否继续？${kind === "video" ? "\n视频最多等待 5 分钟，超时不代表供应商已取消。" : ""}`)) return;
-    void run(kind === "video" ? "视频生成中，请勿重复创建…" : kind === "image" ? "正在生成测试图片…" : "正在测试当前草稿连接…", async () => {
+  const test = () => {
+    void run("正在测试当前草稿连接…", async () => {
       setTestResult(null);
-      const result = await lianxinApi.testApiConfig({ ...payload(), kind, confirmed: kind !== "connection" });
+      const result = await lianxinApi.testApiConfig({ ...payload(), kind: "connection" });
       setTestResult(result); setNotice("测试完成；测试不会保存配置");
     });
   };
@@ -174,10 +171,10 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
       }
       setVisible({ ...visible, [identifier]: true });
     });
-    return <div className="api-config-secret"><label className="global-settings-field"><span>{label}</span><div className="api-config-secret-input"><input aria-label={label} autoComplete="off" spellCheck={false} type={visible[identifier] ? "text" : "password"} disabled={clearing} value={String(values[key] || (visible[identifier] ? revealed[identifier] || "" : ""))} placeholder={clearing ? "保存后清除已存密钥" : values[`${key}_set`] ? "已配置 · 留空保留" : "尚未配置"} onChange={(event) => { patch(section, key, event.target.value); setRevealed({ ...revealed, [identifier]: "" }); }} /><button type="button" aria-label={`${visible[identifier] ? "隐藏" : "显示"}${label}`} disabled={clearing} onClick={show}>{visible[identifier] ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></label><label className="api-config-clear"><input type="checkbox" checked={clearing} onChange={(event) => { setClearSecrets(event.target.checked ? [...clearSecrets, identifier] : clearSecrets.filter((item) => item !== identifier)); if (event.target.checked) { patch(section, key, ""); setVisible({ ...visible, [identifier]: false }); setRevealed({ ...revealed, [identifier]: "" }); } }} />保存时清除已存密钥{section === "image_gen" && "（恢复使用聊天 Agnes Key）"}</label></div>;
+    return <div className="api-config-secret"><label className="global-settings-field"><span>{label}</span><div className="api-config-secret-input"><input aria-label={label} autoComplete="off" spellCheck={false} type={visible[identifier] ? "text" : "password"} disabled={clearing} value={String(values[key] || (visible[identifier] ? revealed[identifier] || "" : ""))} placeholder={clearing ? "保存后清除已存密钥" : values[`${key}_set`] ? "已配置 · 留空保留" : "尚未配置"} onChange={(event) => { patch(section, key, event.target.value); setRevealed({ ...revealed, [identifier]: "" }); }} /><button type="button" aria-label={`${visible[identifier] ? "隐藏" : "显示"}${label}`} disabled={clearing} onClick={show}>{visible[identifier] ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></label><label className="api-config-clear"><input type="checkbox" checked={clearing} onChange={(event) => { setClearSecrets(event.target.checked ? [...clearSecrets, identifier] : clearSecrets.filter((item) => item !== identifier)); if (event.target.checked) { patch(section, key, ""); setVisible({ ...visible, [identifier]: false }); setRevealed({ ...revealed, [identifier]: "" }); } }} />保存时清除已存密钥</label></div>;
   };
   const fetchModels = () => void run("正在获取模型列表…", async () => { const result = await lianxinApi.apiConfigModels(payload()); setModels(result.models); setModelFilter(""); setNotice(`已获取 ${result.models.length} 个模型，可筛选选用或继续手填`); });
-  const modelPicker = () => <><div className="api-config-actions"><button type="button" onClick={fetchModels}><RefreshCw size={14} />获取当前提供商模型</button><button type="button" onClick={() => test("connection")}>测试当前草稿连接</button></div>{models.length > 0 && <div className="api-config-models"><label className="global-settings-field"><span>筛选模型</span><input value={modelFilter} placeholder="按名称筛选" onChange={(event) => setModelFilter(event.target.value)} /></label><label className="global-settings-field"><span>选用模型</span><select aria-label="选用模型" value="" onChange={(event) => { if (event.target.value) patch(provider === "agnes" ? "agnes" : "deepseek", provider === "local" ? "local_model_name" : "model", event.target.value); }}><option value="">请选择（不影响手填）</option>{models.filter((model) => model.toLowerCase().includes(modelFilter.toLowerCase())).map((model) => <option key={model} value={model}>{model}</option>)}</select></label></div>}</>;
+  const modelPicker = () => <><div className="api-config-actions"><button type="button" onClick={fetchModels}><RefreshCw size={14} />获取当前提供商模型</button><button type="button" onClick={() => test()}>测试当前草稿连接</button></div>{models.length > 0 && <div className="api-config-models"><label className="global-settings-field"><span>筛选模型</span><input value={modelFilter} placeholder="按名称筛选" onChange={(event) => setModelFilter(event.target.value)} /></label><label className="global-settings-field"><span>选用模型</span><select aria-label="选用模型" value="" onChange={(event) => { if (event.target.value) patch(provider === "agnes" ? "agnes" : "deepseek", provider === "local" ? "local_model_name" : "model", event.target.value); }}><option value="">请选择（不影响手填）</option>{models.filter((model) => model.toLowerCase().includes(modelFilter.toLowerCase())).map((model) => <option key={model} value={model}>{model}</option>)}</select></label></div>}</>;
 
   const visionProvider = String(draft?.sections.siliconflow.provider || "api");
   const vramPresetId = describePreset(Number(draft?.sections.siliconflow.ollama_num_ctx), Number(draft?.sections.siliconflow.ollama_num_gpu));
@@ -229,7 +226,7 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
   if (draft && !times.includes(String(draft.sections.qweather.remind_time))) times.push(String(draft.sections.qweather.remind_time));
 
   return <div className="global-settings-overlay api-config-overlay"><div className="global-settings-shell">
-    <header className="global-settings-header"><div><div className="eyebrow">CONNECTIONS / API KEY</div><h2>API Key</h2><p>管理聊天、视觉、创作与天气连接 · 思考中也能切换，立即用新线路重发</p></div><button type="button" className="global-settings-close" data-settings-close aria-label="关闭 API Key" onClick={close}><X size={18} /></button></header>
+    <header className="global-settings-header"><div><div className="eyebrow">CONNECTIONS / API KEY</div><h2>API Key</h2><p>管理聊天、视觉与天气连接 · 思考中也能切换，立即用新线路重发</p></div><button type="button" className="global-settings-close" data-settings-close aria-label="关闭 API Key" onClick={close}><X size={18} /></button></header>
     <div className="api-config-current"><KeyRound size={14} /><span>当前生效：{saved ? `${providers.find((item) => item.id === liveProvider)?.label} · ${liveModel}${saved.activeProfile && liveProvider === "deepseek" ? ` · 档案 ${saved.activeProfile}` : ""}` : "正在读取…"}</span>{saved && <small>{liveProvider === "local" ? "本地免 Key" : saved.sections[liveProvider === "agnes" ? "agnes" : "deepseek"].api_key_set ? "密钥已配置" : "未配置密钥"}</small>}{dirty && <b>有未应用草稿</b>}</div>
     <div className="global-settings-body"><nav className="global-settings-nav" aria-label="API 配置分组">{groups.map((item) => <button key={item.id} type="button" className={active === item.id ? "is-active" : ""} aria-current={active === item.id ? "page" : undefined} onClick={() => { setActive(item.id); if (contentRef.current) contentRef.current.scrollTop = 0; }}><span>{item.label}</span><ChevronRight size={14} /></button>)}</nav>
       <main className="global-settings-content" ref={contentRef}>
@@ -241,7 +238,7 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
               <Card title="云端配置档案" hint="载入、保存档案和切换生效是三个不同动作；切换不清空聊天记录。"><label className="global-settings-field"><span>选择档案</span><select value={selectedProfile} onChange={(event) => selectProfile(event.target.value)}><option value="">手动配置 / 当前参数</option>{draft.profiles.map((profile) => <option key={profile.name} value={profile.name}>{profile.name}{saved?.activeProfile === profile.name ? "（当前生效）" : ""}</option>)}</select></label><label className="global-settings-field"><span>新建 / 覆盖档案名</span><input maxLength={100} value={profileName} placeholder="为这条云端线路命名" onChange={(event) => setProfileName(event.target.value)} /></label><div className="api-config-actions"><button type="button" onClick={() => profileAction("profile-save")}>保存为档案</button><button type="button" className="is-primary" disabled={!selectedProfile} onClick={() => profileAction("profile-apply")}>切换并生效</button><button type="button" className="is-danger" disabled={!selectedProfile} onClick={() => profileAction("profile-delete")}>删除档案</button></div></Card>
               <Card title="DeepSeek / 自定义兼容 API" hint="密钥默认隐藏；留空保留当前密钥，若载入档案则保留该档案密钥。">{secret("deepseek")}{field("deepseek", "base_url", "Base URL")}{field("deepseek", "model", "模型名称")}{select("deepseek", "api_format", "API 格式", [["openai", "OpenAI 兼容"], ["anthropic", "Anthropic 原生"]])}{field("deepseek", "max_tokens", "最大输出 tokens", { number: true, min: 512, max: 32768, step: 512 })}{modelPicker()}</Card>
             </>}
-            {provider === "agnes" && <Card title="Agnes AI 聊天" hint="此密钥同时供创作视频使用；创作生图未设置专用 Key 时也会回退至此。">{secret("agnes", "api_key", "Agnes API Key")}{field("agnes", "model", "聊天模型")}{field("deepseek", "max_tokens", "最大输出 tokens", { number: true, min: 512, max: 32768, step: 512 })}{modelPicker()}</Card>}
+            {provider === "agnes" && <Card title="Agnes AI 聊天" hint="用于聊天对话。">{secret("agnes", "api_key", "Agnes API Key")}{field("agnes", "model", "聊天模型")}{field("deepseek", "max_tokens", "最大输出 tokens", { number: true, min: 512, max: 32768, step: 512 })}{modelPicker()}</Card>}
             {provider === "local" && <Card title="Ollama 本地模型" hint="请先启动 Ollama。本地聊天沿用原有纯聊天能力，不启用云端工具链；路由模型留空回退到规则路由。">{field("deepseek", "local_base_url", "Ollama 地址")}{field("deepseek", "local_model_name", "聊天模型")}{field("deepseek", "router_model", "路由模型（可选）", { placeholder: "留空使用规则路由" })}{modelPicker()}</Card>}
             <Card title="聊天思考模式" hint="默认关闭以加快回复；仅对支持 enable_thinking 的模型生效，不支持的模型即使开启也会走默认调用。">
               {toggle("deepseek", "enable_thinking", "启用思考模式", "影响主聊天、主动消息与后台日记等共用这条聊天线路的请求；保存并应用后立即生效。")}
@@ -326,16 +323,10 @@ export function ApiConfigPanel({ onClose }: { onClose: () => void }) {
                   </div>
                 </details>
               </Card>
-            </> : <Card title="云端识别设置" hint="使用云端视觉模型；同一份密钥也为创作生图提供凭据。">
+            </> : <Card title="云端识别设置" hint="使用云端视觉模型。">
               {secret("siliconflow", "api_key", "API Key")}{field("siliconflow", "base_url", "服务地址")}{field("siliconflow", "vision_model", "视觉模型")}
             </Card>}
           </>}
-          {active === "image_gen" && <>
-            <Card title="图片生成服务">{toggle("image_gen", "enabled", "启用创作生图")}{select("image_gen", "provider", "生图提供商", [["agnes", "Agnes AI"], ["siliconflow", "SiliconFlow（硅基流动）"]])}</Card>
-            {draft.sections.image_gen.provider === "agnes" ? <Card title="Agnes 图片生成" hint="专用密钥留空时使用聊天 Agnes Key；清除专用密钥可恢复共享。">{secret("image_gen", "agnes_api_key", "生图专用 API Key")}{field("image_gen", "model", "生图模型")}</Card> : <Card title="SiliconFlow 图片生成" hint="共用「环境感知」中的 API Key / Base URL。横竖图尺寸沿用旧版映射，4K 会映射为 1024×1024。">{field("image_gen", "siliconflow_model", "生图模型")}{field("image_gen", "num_inference_steps", "推理步数", { number: true, min: 1, max: 100, step: 1 })}{field("image_gen", "guidance_scale", "引导系数", { number: true, min: 0, max: 30, step: 0.5 })}</Card>}
-            <Card title="图片默认参数" hint="质量选项保留；当前 Agnes 接口按原有生产链路不发送 quality。">{select("image_gen", "default_size", "图片尺寸", [["1024x1024", "1024 × 1024（方图）"], ["1792x1024", "1792 × 1024（横图）"], ["1024x1792", "1024 × 1792（竖图）"], ["4k", "4K"]])}{select("image_gen", "default_quality", "默认质量", [["standard", "标准 standard"], ["hd", "高清 hd"]])}</Card><Card title="图片生成测试" hint="使用当前草稿和固定示例提示词，不上传聊天内容。生成可能计费，结果保存到本机。"><div className="api-config-actions"><button type="button" onClick={() => test("image")}>生成测试图片（可能计费）</button></div></Card>
-          </>}
-          {active === "video_gen" && <><Card title="Agnes 视频生成" hint="共用聊天页的 Agnes API Key；此处不新增另一份密钥。测试最多等待 5 分钟，超时任务可能仍在供应商端运行。">{toggle("video_gen", "enabled", "启用创作视频")}{field("video_gen", "model", "视频模型")}{select("video_gen", "default_duration", "视频时长（秒）", [3, 5, 10, 18])}{select("video_gen", "default_frame_rate", "帧率 fps", [16, 24, 30, 60])}<p className="api-config-help">实际请求帧数：{Math.floor((Math.min(Number(draft.sections.video_gen.default_duration) * Number(draft.sections.video_gen.default_frame_rate), 441) - 1) / 8) * 8 + 1}（8n+1，最多 441 帧）</p></Card><Card title="视频生成测试" hint="显式创建供应商任务，可能计费。结果自动保存到本机；超时后请先检查供应商控制台，避免重复付费。"><div className="api-config-actions"><button type="button" onClick={() => test("video")}>生成测试视频（可能计费）</button></div></Card></>}
           {active === "qweather" && <Card title="和风天气" hint="默认城市为空时仍可由对话、记忆或工具参数提供地点；提醒开关与原有调度共用。">{secret("qweather", "api_key", "和风天气 API Key")}{field("qweather", "api_host", "API Host", { placeholder: "例如 abc.qweatherapi.com" })}{field("qweather", "dev_id", "开发者 ID")}{field("qweather", "default_city", "默认城市")}{toggle("qweather", "auto_remind", "主动推送天气提醒")}{select("qweather", "remind_time", "提醒时间", times.sort())}</Card>}
         </fieldset>}
         {testResult && <section className="global-settings-card api-config-result" role="status"><h3>{testResult.message}</h3>{testResult.reply && <p>{testResult.reply}</p>}{testResult.path && <><p>文件已保存到本机：</p><code>{testResult.path}</code></>}</section>}

@@ -66,7 +66,6 @@ CATEGORY_TOOLS: Dict[str, Set[str]] = {
     },
     "media": {
         "describe_image", "capture_from_camera", "capture_desktop",
-        "generate_image", "generate_video",
     },
     "auto": {
         "open_app", "get_clipboard", "send_file_to_qq",
@@ -112,8 +111,7 @@ CATEGORY_KEYWORDS: Dict[str, List[str]] = {
     ],
     "media": [
         "图片", "图像", "照片", "截图", "拍照", "相机",
-        "生成图", "生成视频",
-        "画一张", "画个", "生成一张", "做一张", "image", "photo", "video",
+        "image", "photo", "video",
     ],
     "auto": [
         "打开", "启动", "应用", "程序", "剪贴板", "复制的内容",
@@ -168,8 +166,6 @@ TOOL_DESCRIPTIONS: Dict[str, str] = {
     "describe_image": "理解图片内容",
     "capture_from_camera": "摄像头拍照",
     "capture_desktop": "截取屏幕",
-    "generate_image": "AI生成图片",
-    "generate_video": "AI生成视频",
     "open_app": "打开应用程序",
     "get_clipboard": "读取剪贴板",
     "send_file_to_qq": "发文件到QQ",

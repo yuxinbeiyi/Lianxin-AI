@@ -59,7 +59,7 @@ CAPABILITY_TO_TOOLS: dict[str, set[str]] = {
              "run_python_code", "run_command", "run_shell", "git_status"},
     "office": {"read_excel", "write_excel", "copy_excel_content", "write_docx", "format_document"},
     "image": {"describe_image", "capture_from_camera", "capture_desktop",
-              "generate_image", "generate_video", "look_at_camera"},
+              "look_at_camera"},
     "system": {"open_app", "get_clipboard", "send_file_to_qq", "plan_tasks", "delegate_task",
                "track_tasks", "toggle_proactive_chat", "get_balance", "list_skills",
                "activate_skill", "deactivate_skill", "query_capabilities"},
@@ -925,16 +925,6 @@ def classify_request(message: str, *, recent_messages: Iterable[dict] = (),
         capabilities.add("image")
         reasons.append("要求截屏、观察屏幕、摄像头拍照或图像识别")
 
-    # 图像生成：画图/自画像/生成图片（含用户点名 Agnes 图像 API）。
-    if re.search(
-        r"(?:帮我?画|画个|画一张|画一幅|画一下|画出来|画一个|画幅).{0,20}(?:图|画|自画像|像)"
-        r"|(?:生成|制作).{0,16}(?:图片|图像|图|画|自画像)"
-        r"|(?:图片|图像).{0,6}(?:生成|制作|生成器)"
-        r"|(?:自画像|画图|图像生成|文生图|Agnes)",
-        text,
-    ):
-        capabilities.add("image")
-        reasons.append("要求生成或绘制图像")
     # 系统自动化：此前整组不可达（open_app 等工具从未被路由开放）。
     if re.search(
         r"(?:打开|启动|运行).{0,6}(?:应用|程序|软件)"

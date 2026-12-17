@@ -72,7 +72,6 @@ CATEGORIES = {
     ],
     "🔧 其他": [
         "get_weather", "set_user_city", "set_expression",
-        "generate_image", "generate_video",
         "list_skills", "activate_skill", "deactivate_skill",
         "toggle_proactive_chat", "send_file_to_qq",
     ],

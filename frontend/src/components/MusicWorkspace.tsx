@@ -218,12 +218,31 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
       .finally(() => setSearchLoading(false));
   };
 
+  // 网易云写接口失败时后端可能透传 JSON 字符串（-462 风控），这里统一转成可读提示。
+  const describeMusicError = (error: unknown): string => {
+    let detail = String((error as Error)?.message ?? error ?? "未知错误");
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const parsed = JSON.parse(detail) as Record<string, unknown>;
+        const candidate = parsed.error ?? parsed.message;
+        if (typeof candidate !== "string") break;
+        detail = candidate;
+      } catch {
+        break;
+      }
+    }
+    if (/-462|网络环境存在风险/.test(detail)) {
+      return "网易云风控拦截（-462）：请在浏览器重新登录 music.163.com 并重新导入 Cookie，或稍后/换网络重试";
+    }
+    return detail;
+  };
+
   const toggleLike = (track: SearchTrack) => {
     const next = !likedIds.includes(track.id);
     lianxinApi.musicLikeTrack(track.id, next)
       .then(() => setLikedIds((prev) => next ? [...prev, track.id] : prev.filter((id) => id !== track.id)))
       .catch((error) => {
-        setFavoriteMsg(`红心收藏失败：${String((error as Error)?.message ?? "未知错误")}`);
+        setFavoriteMsg(`红心收藏失败：${describeMusicError(error)}`);
         setFavoriteMsgError(true);
       });
   };
@@ -249,7 +268,7 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
         setFavoriteTarget(null);
       })
       .catch((error) => {
-        setFavoriteMsg(`收藏失败：${String((error as Error)?.message ?? "未知错误")}`);
+        setFavoriteMsg(`收藏失败：${describeMusicError(error)}`);
         setFavoriteMsgError(true);
       })
       .finally(() => setFavoriteBusy(false));

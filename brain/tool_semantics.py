@@ -49,7 +49,7 @@ _SIDE_EFFECT = frozenset({
     "write_file", "edit_file", "run_shell", "run_command", "run_python_code",
     "send_file_to_qq", "save_memory", "update_memory", "delete_memory",
     "update_current_state", "send_message", "open_app", "plan_tasks",
-    "delegate_task", "generate_image", "generate_video", "write_docx",
+    "delegate_task", "write_docx",
     "write_excel", "format_document", "copy_excel_content",
 })
 

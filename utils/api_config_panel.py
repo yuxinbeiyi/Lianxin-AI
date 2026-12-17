@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import copy
 import hashlib
 import json
@@ -9,8 +8,6 @@ import os
 import re
 import tempfile
 import threading
-import time
-import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -33,8 +30,6 @@ FIELDS = {
                     "ollama_model", "ollama_auto_start", "ollama_exe", "ollama_models_dir",
                     "ollama_fallback_to_api", "ollama_num_ctx", "ollama_num_gpu",
                     "ollama_keep_alive", "ollama_kv_cache_type", "ollama_flash_attention"),
-    "image_gen": ("enabled", "provider", "agnes_api_key", "model", "siliconflow_model", "default_size", "default_quality", "num_inference_steps", "guidance_scale"),
-    "video_gen": ("enabled", "model", "default_duration", "default_frame_rate"),
     "qweather": ("api_key", "api_host", "dev_id", "default_city", "auto_remind", "remind_time"),
 }
 DEFAULTS = {
@@ -42,14 +37,11 @@ DEFAULTS = {
     "agnes": config._AGNES_DEFAULTS,
     "qq_bridge": config._QQ_BRIDGE_DEFAULTS,
     "siliconflow": config._SILICONFLOW_DEFAULTS,
-    "image_gen": config._IMAGE_GEN_DEFAULTS,
-    "video_gen": config._VIDEO_GEN_DEFAULTS,
     "qweather": config._QWEATHER_DEFAULTS,
 }
-SECRETS = {"api_key", "agnes_api_key"}
+SECRETS = {"api_key"}
 PROFILE_FIELDS = ("api_key", "base_url", "model", "api_format", "max_tokens", "enable_thinking")
 _lock = threading.RLock()
-_generation_lock = threading.Lock()
 
 
 def _load() -> dict:
@@ -109,8 +101,6 @@ def _validate(name: str, values: dict) -> None:
         "deepseek": {"provider": {"deepseek", "agnes", "local"}, "api_format": {"openai", "anthropic"}},
         "siliconflow": {"provider": {"api", "ollama"},
                         "ollama_kv_cache_type": {"f16", "q8_0", "q4_0"}},
-        "image_gen": {"provider": {"agnes", "siliconflow"}, "default_size": {"1024x1024", "1792x1024", "1024x1792", "4k"}, "default_quality": {"standard", "hd"}},
-        "video_gen": {"default_duration": {3, 5, 10, 18}, "default_frame_rate": {16, 24, 30, 60}},
     }
     for field, choices in enums.get(name, {}).items():
         if values[field] not in choices:
@@ -118,7 +108,6 @@ def _validate(name: str, values: dict) -> None:
     limits = {
         "deepseek": {"max_tokens": (512, 32768, True)},
         "siliconflow": {"ollama_num_ctx": (512, 262144, True), "ollama_num_gpu": (-1, 256, True)},
-        "image_gen": {"num_inference_steps": (1, 100, True), "guidance_scale": (0, 30, False)},
     }
     for field, (minimum, maximum, integer) in limits.get(name, {}).items():
         value = values[field]
@@ -351,112 +340,9 @@ def _connection(sections: dict) -> dict:
     return {"message": f"连接成功 · {provider} · {model}", "reply": (response.choices[0].message.content or "")[:100]}
 
 
-def _save_media(value: str, kind: str) -> str:
-    import requests
-
-    folder = Path.home() / ".lianxin" / ("generated_images" if kind == "image" else "videos")
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"test_{uuid.uuid4().hex}.{('png' if kind == 'image' else 'mp4')}"
-    limit = 32 * 1024 * 1024 if kind == "image" else 512 * 1024 * 1024
-    try:
-        if value.startswith(("http://", "https://")):
-            _url(value)
-            with requests.get(value, timeout=(10, 120), stream=True) as response:
-                response.raise_for_status()
-                size = 0
-                with path.open("wb") as output:
-                    for chunk in response.iter_content(1024 * 1024):
-                        size += len(chunk)
-                        if size > limit:
-                            raise ApiConfigError("测试文件过大，已停止下载，请到供应商控制台查看")
-                        output.write(chunk)
-            if not size:
-                raise ApiConfigError("供应商返回空文件")
-        else:
-            if len(value) > limit * 4 // 3 + 4:
-                raise ApiConfigError("测试文件过大，已停止保存")
-            content = base64.b64decode(value, validate=True)
-            if not content:
-                raise ApiConfigError("供应商返回空文件")
-            path.write_bytes(content)
-    except Exception:
-        path.unlink(missing_ok=True)
-        raise
-    return str(path)
-
-
-def _image(sections: dict) -> dict:
-    import requests
-
-    image = sections["image_gen"]
-    is_sf = image["provider"] == "siliconflow"
-    selected = sections["siliconflow"] if is_sf else sections["agnes"]
-    key = selected["api_key"] if is_sf else image["agnes_api_key"] or selected["api_key"]
-    if not key:
-        raise ApiConfigError("请填写环境感知的 SiliconFlow Key，或 Agnes 生图专用/聊天 Key")
-    body = {"model": image["siliconflow_model"] if is_sf else image["model"], "prompt": "一只可爱的卡通小猫，坐在窗台上看月亮"}
-    if is_sf:
-        sizes = {"1792x1024": "1024x768", "1024x1792": "768x1024", "4k": "1024x1024"}
-        body.update(image_size=sizes.get(image["default_size"], image["default_size"]), batch_size=1,
-                    num_inference_steps=image["num_inference_steps"], guidance_scale=image["guidance_scale"])
-    else:
-        body["size"] = image["default_size"]
-    data = _response(requests.post(selected["base_url"].rstrip("/") + "/images/generations", headers=_headers(key), json=body, timeout=(10, 120)))
-    if is_sf and data.get("code") not in (None, 0, 20000):
-        raise ApiConfigError("SiliconFlow 返回业务错误，请检查模型和参数")
-    images = data.get("data") or data.get("images")
-    if isinstance(images, list):
-        images = images[0] if images else None
-    value = (images.get("url") or images.get("b64_json")) if isinstance(images, dict) else images
-    if not isinstance(value, str) or not value:
-        raise ApiConfigError("返回数据中没有图片")
-    return {"message": "测试图片已保存到本地", "path": _save_media(value, "image")}
-
-
-def video_frames(duration: int, fps: int) -> int:
-    return ((min(duration * fps, 441) - 1) // 8) * 8 + 1
-
-
-def _video(sections: dict) -> dict:
-    import requests
-
-    key = sections["agnes"]["api_key"]
-    if not key:
-        raise ApiConfigError("请填写聊天 API 中的 Agnes Key，视频与它共用密钥")
-    video = sections["video_gen"]
-    headers = _headers(key)
-    body = {"model": video["model"], "prompt": "A cute cat playing with a ball of yarn in a sunny room, soft lighting",
-            "num_frames": video_frames(video["default_duration"], video["default_frame_rate"]), "frame_rate": video["default_frame_rate"]}
-    data = _response(requests.post("https://apihub.agnes-ai.com/v1/videos", headers=headers, json=body, timeout=(10, 120)))
-    video_id = data.get("video_id")
-    if not video_id:
-        raise ApiConfigError("供应商没有返回视频任务 ID")
-    deadline = time.monotonic() + 300
-    while time.monotonic() < deadline:
-        time.sleep(5)
-        data = _response(requests.get("https://apihub.agnes-ai.com/agnesapi", params={"video_id": video_id}, headers=headers, timeout=(10, 30)))
-        if data.get("status") == "failed":
-            raise ApiConfigError("供应商视频生成失败，请检查模型或额度")
-        if data.get("status") == "completed":
-            value = data.get("remixed_from_video_id") or data.get("url")
-            if not isinstance(value, str) or not value.startswith(("http://", "https://")):
-                raise ApiConfigError("供应商没有返回有效视频地址")
-            return {"message": "测试视频已保存到本地", "path": _save_media(value, "video")}
-    raise ApiConfigError("视频轮询超时，供应商任务可能仍在运行，请勿重复付费创建")
-
-
 def test_action(payload: dict) -> dict:
     kind = payload.get("kind")
-    if kind not in {"connection", "image", "video"}:
+    if kind != "connection":
         raise ApiConfigError("未知测试类型")
     sections = _test_sections(payload)
-    if kind == "connection":
-        return _connection(sections)
-    if payload.get("confirmed") is not True:
-        raise ApiConfigError("生图或视频测试可能收费，需要明确确认")
-    if not _generation_lock.acquire(blocking=False):
-        raise ApiConfigConflict("已有媒体生成测试进行中，请勿重复提交")
-    try:
-        return _image(sections) if kind == "image" else _video(sections)
-    finally:
-        _generation_lock.release()
+    return _connection(sections)

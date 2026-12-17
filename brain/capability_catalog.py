@@ -40,7 +40,6 @@ _CATEGORY_TOOLS = {
     },
     "视觉与媒体": {
         "describe_image", "capture_from_camera", "capture_desktop",
-        "generate_image", "generate_video",
     },
     "系统与设备": {
         "open_app", "get_clipboard", "run_command", "get_current_time", "get_balance",

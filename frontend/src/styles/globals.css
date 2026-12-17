@@ -364,8 +364,8 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
 .music-error-text { margin: 2px 4px 8px; font-size: 12px; color: #e2a08c; }
 .music-search-notice { margin: 2px 4px 8px; padding: 7px 10px; font-size: 12px; color: var(--lx-text-muted); border: 1px solid var(--lx-border); border-radius: 8px; background: var(--lx-surface-soft); }
 .music-search-notice.is-error { color: #e2a08c; border-color: rgba(226, 160, 140, .28); background: rgba(226, 160, 140, .06); }
-.music-favorite-picker { margin: 2px 4px 10px; padding: 8px; border: 1px solid var(--lx-border); border-radius: 10px; background: rgba(255,255,255,.03); }
-.music-favorite-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 6px 8px; font-size: 12px; color: var(--lx-text); }
+.music-favorite-picker { margin: 2px 4px 10px; padding: 8px; border: 1px solid var(--lx-border); border-radius: 10px; background: rgba(255,255,255,.03); flex: 0 1 auto; min-height: 0; max-height: min(72%, 560px); overflow-y: auto; overscroll-behavior: contain; }
+.music-favorite-picker-head { position: sticky; top: -8px; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -8px -8px 8px; padding: 8px 14px; font-size: 12px; color: var(--lx-text); background: #132730; }
 .music-favorite-pick-action { flex: 0 0 auto; color: var(--lx-accent); font-size: 12px; }
 .music-lyrics-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .music-lyric-modes { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--lx-border); border-radius: 999px; background: rgba(255,255,255,.03); }
@@ -726,6 +726,7 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
 
 /* 音乐空间滚动条：与主界面右侧栏保持一致的细青绿风格 */
 .music-workspace,
+.music-favorite-picker,
 .music-queue,
 .music-lyrics,
 .music-feedback-panel,
@@ -764,6 +765,7 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
 }
 
 .music-workspace::-webkit-scrollbar-thumb:hover,
+.music-favorite-picker::-webkit-scrollbar-thumb:hover,
 .music-queue::-webkit-scrollbar-thumb:hover,
 .music-lyrics::-webkit-scrollbar-thumb:hover,
 .music-feedback-panel::-webkit-scrollbar-thumb:hover,

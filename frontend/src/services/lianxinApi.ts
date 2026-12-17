@@ -672,7 +672,7 @@ export type DataTideState = {
   };
   user_name?: string;
 };
-export type ApiConfigSection = "deepseek" | "agnes" | "qq_bridge" | "siliconflow" | "image_gen" | "video_gen" | "qweather";
+export type ApiConfigSection = "deepseek" | "agnes" | "qq_bridge" | "siliconflow" | "qweather";
 export type ApiConfigValues = Record<string, string | number | boolean>;
 export type ApiChatProfile = { name: string; base_url: string; model: string; api_format: string; max_tokens: number; enable_thinking: boolean; api_key: string; api_key_set: boolean };
 export type ApiConfigState = {
@@ -719,7 +719,7 @@ export const lianxinApi = {
   saveApiConfig: (action: "save" | "profile-save" | "profile-apply" | "profile-delete", payload: ApiConfigDraft & { name?: string }) => request<ApiConfigState>(`/api-config/${action}`, { method: "POST", body: JSON.stringify(payload) }),
   revealApiKey: (payload: { revision: string; section: ApiConfigSection; field: string; sourceProfile?: string }) => request<{ value: string }>("/api-config/reveal", { method: "POST", body: JSON.stringify(payload) }),
   apiConfigModels: (payload: ApiConfigDraft) => request<{ models: string[] }>("/api-config/models", { method: "POST", body: JSON.stringify(payload) }),
-  testApiConfig: (payload: ApiConfigDraft & { kind: "connection" | "image" | "video"; confirmed?: boolean }) => request<ApiConfigTestResult>("/api-config/test", { method: "POST", body: JSON.stringify(payload) }),
+  testApiConfig: (payload: ApiConfigDraft & { kind: "connection" }) => request<ApiConfigTestResult>("/api-config/test", { method: "POST", body: JSON.stringify(payload) }),
   visionOllama: (action: "status" | "start" | "warmup" | "reload" | "unload" | "stop") => request<VisionOllamaStatus>("/vision/ollama", { method: "POST", body: JSON.stringify({ action }) }),
   historySessions: (query = "", date = "") => request<{ items: HistorySession[] }>(`/history/sessions?q=${encodeURIComponent(query)}&date=${encodeURIComponent(date)}`),
   historyDetail: (id: number) => request<HistoryDetail>(`/history/detail?id=${id}`),
