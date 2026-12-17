@@ -2872,6 +2872,61 @@ class LianxinBridge:
         with urllib.request.urlopen(url, timeout=10) as response:
             return json.loads(response.read().decode("utf-8"))
 
+    def _netease_post(self, path: str, payload: dict, timeout: int = 10) -> dict:
+        """向 8765 音乐服务转发一个 JSON POST，并把业务错误转成 ValueError。"""
+        import urllib.error
+        import urllib.request
+        if not self.ensure_netease_online():
+            raise ValueError(self._netease_unavailable_message())
+        request = urllib.request.Request(
+            "http://127.0.0.1:8765" + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Lianxin-Bridge": "1"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                body = json.loads(exc.read().decode("utf-8"))
+                message = body.get("message") or body.get("error") or f"HTTP {exc.code}"
+            except Exception:
+                message = f"HTTP {exc.code}"
+            raise ValueError(str(message))
+
+    def music_search(self, keyword: str, limit: int = 24) -> dict:
+        import urllib.parse
+        import urllib.request
+        keyword = str(keyword or "").strip()
+        if not keyword:
+            raise ValueError("搜索关键词不能为空")
+        if not self.ensure_netease_online():
+            raise ValueError(self._netease_unavailable_message())
+        query = urllib.parse.urlencode({
+            "keyword": keyword,
+            "limit": max(1, min(30, int(limit))),
+        })
+        with urllib.request.urlopen("http://127.0.0.1:8765/api/search?" + query, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def music_favorite_track(self, track_id: str, playlist_id: str) -> dict:
+        track_id = str(track_id or "").strip()
+        playlist_id = str(playlist_id or "").strip()
+        if not track_id or not playlist_id:
+            raise ValueError("歌曲 ID 和歌单 ID 均不能为空")
+        return self._netease_post("/api/favorite-track", {
+            "id": track_id, "playlistId": playlist_id,
+        })
+
+    def music_like_track(self, track_id: str, like: bool = True) -> dict:
+        track_id = str(track_id or "").strip()
+        if not track_id:
+            raise ValueError("歌曲 ID 不能为空")
+        return self._netease_post("/api/like-track", {
+            "id": track_id, "like": bool(like),
+        })
+
     def music_play_playlist(self, playlist_id: str) -> dict:
         import urllib.request
         detail = self.music_playlist(playlist_id)
@@ -6517,6 +6572,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/music/playlists":
                 query = parse_qs(urlparse(self.path).query)
                 return self._send(bridge.music_playlists(int((query.get("offset") or [0])[0]), int((query.get("limit") or [24])[0])))
+            if path == "/api/music/search":
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    return self._send(bridge.music_search(
+                        (query.get("keyword") or [""])[0],
+                        int((query.get("limit") or [24])[0]),
+                    ))
+                except Exception as exc:
+                    return self._send({"error": str(exc)}, 502)
             if path == "/api/music/playlist":
                 query = parse_qs(urlparse(self.path).query)
                 return self._send(bridge.music_playlist((query.get("id") or [""])[0]))
@@ -6900,6 +6964,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(bridge.music_control(str(body.get("action", "")), body))
             if path == "/api/music/play-playlist":
                 return self._send(bridge.music_play_playlist(str(body.get("id", ""))))
+            if path == "/api/music/favorite-track":
+                try:
+                    return self._send(bridge.music_favorite_track(
+                        str(body.get("id") or body.get("trackId") or ""),
+                        str(body.get("playlistId") or body.get("pid") or ""),
+                    ))
+                except Exception as exc:
+                    return self._send({"error": str(exc)}, 502)
+            if path == "/api/music/like-track":
+                try:
+                    return self._send(bridge.music_like_track(
+                        str(body.get("id") or body.get("trackId") or ""),
+                        bool(body.get("like", True)),
+                    ))
+                except Exception as exc:
+                    return self._send({"error": str(exc)}, 502)
             if path == "/api/music/feedback-settings":
                 return self._send(bridge.save_music_feedback_settings(body))
             if path == "/api/music/settings":

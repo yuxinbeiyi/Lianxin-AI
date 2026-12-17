@@ -354,6 +354,17 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
 .music-queue-copy strong { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .music-queue-copy em { font-style: normal; font-size: 11px; color: var(--lx-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .music-queue-duration { flex: 0 0 auto; color: var(--lx-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.music-btn-small.is-liked { color: #ff5a7a; border-color: rgba(255, 90, 122, .4); background: rgba(255, 90, 122, .12); }
+.music-search-bar { display: flex; gap: 8px; padding: 2px 4px 10px; background: transparent; }
+.music-search-input { flex: 1; min-width: 0; height: 34px; padding: 0 12px; color: var(--lx-text); font-size: 13px; border: 1px solid var(--lx-border); border-radius: 9px; background: rgba(255,255,255,.04); outline: none; }
+.music-search-input::placeholder { color: var(--lx-text-muted); }
+.music-search-input:focus { border-color: rgba(105, 215, 195, .5); }
+.music-error-text { margin: 2px 4px 8px; font-size: 12px; color: #e2a08c; }
+.music-search-notice { margin: 2px 4px 8px; padding: 7px 10px; font-size: 12px; color: var(--lx-text-muted); border: 1px solid var(--lx-border); border-radius: 8px; background: var(--lx-surface-soft); }
+.music-search-notice.is-error { color: #e2a08c; border-color: rgba(226, 160, 140, .28); background: rgba(226, 160, 140, .06); }
+.music-favorite-picker { margin: 2px 4px 10px; padding: 8px; border: 1px solid var(--lx-border); border-radius: 10px; background: rgba(255,255,255,.03); }
+.music-favorite-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 6px 8px; font-size: 12px; color: var(--lx-text); }
+.music-favorite-pick-action { flex: 0 0 auto; color: var(--lx-accent); font-size: 12px; }
 .music-lyrics-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .music-lyric-modes { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--lx-border); border-radius: 999px; background: rgba(255,255,255,.03); }
 .music-lyric-mode { border: 0; background: transparent; color: var(--lx-text-muted); font-size: 12px; line-height: 1; padding: 6px 12px; border-radius: 999px; cursor: pointer; transition: color .2s, background .2s; }

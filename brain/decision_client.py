@@ -15,7 +15,9 @@ from config import DECISION_API_MODELS
 
 
 MODEL = "vllm-sr/d3-ultra"
-ENDPOINT = "https://decision.vllm-sr.ai/v1/systemone"
+# 云端 d3 服务已迁移到 app.vllm-sr.ai（旧域名 decision.vllm-sr.ai 已失效，DNS 无法解析）。
+# 新地址来自官网 https://app.vllm-sr.ai/keys 给出的调用示例，端点契约保持一致（POST /v1/systemone）。
+ENDPOINT = "https://app.vllm-sr.ai/v1/systemone"
 FLASH_MODEL = "vllm-sr/d3-flash"
 _runtime_lock = threading.Lock()
 _runtime = None

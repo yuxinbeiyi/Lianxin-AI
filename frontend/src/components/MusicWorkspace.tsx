@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { Compass, Disc3, ExternalLink, ListMusic, Pause, Play, Power, Repeat, Repeat1, Settings2, Shuffle, SkipBack, SkipForward, Volume2, X } from "lucide-react";
+import { Compass, Disc3, ExternalLink, Heart, ListMusic, Pause, Play, Power, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Volume2, X } from "lucide-react";
 import { lianxinApi, type MusicFeedbackSettings } from "../services/lianxinApi";
 
 type MusicTrack = { id?: string; title?: string; artist?: string; duration?: number; index?: number; coverUrl?: string };
@@ -21,6 +21,7 @@ type MusicStats = {
 };
 type UserPlaylist = { id: string; name: string; trackCount?: number; creator?: string; coverUrl?: string };
 type PlaylistDetail = { id: string; name: string; creator?: string; trackCount?: number; tracks?: Array<{ id: string; name?: string; artist?: string; album?: string; durationMs?: number; coverUrl?: string }> };
+type SearchTrack = { id: string; name: string; artist?: string; album?: string; coverUrl?: string; duration?: number; durationMs?: number; uri?: string };
 
 type LyricMode = "original" | "translated" | "both";
 const LYRIC_MODES: Array<{ key: LyricMode; label: string }> = [
@@ -68,7 +69,7 @@ const PLAYLIST_PAGE_SIZE = 24;
 const ERROR_BANNER_SECONDS = 3;
 
 export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismissError }: { music: MusicState; onControl: (action: string, payload?: Record<string, unknown>) => void; onRefresh?: () => void; errorMsg?: string; onDismissError?: () => void }) {
-  const [tab, setTab] = useState<"queue" | "lyrics" | "playlists" | "feedback" | "stats">("queue");
+  const [tab, setTab] = useState<"queue" | "lyrics" | "playlists" | "search" | "feedback" | "stats">("queue");
   const [lyricMode, setLyricMode] = useState<LyricMode>(() => {
     try {
       const saved = window.localStorage.getItem(LYRIC_MODE_KEY);
@@ -95,6 +96,16 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
   const [playlistPage, setPlaylistPage] = useState(0);
   const [playlistTotal, setPlaylistTotal] = useState(0);
   const [playlistHasMore, setPlaylistHasMore] = useState(false);
+  const [searchDraft, setSearchDraft] = useState("");
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [searchResults, setSearchResults] = useState<SearchTrack[]>([]);
+  const [searchDone, setSearchDone] = useState(false);
+  const [favoriteTarget, setFavoriteTarget] = useState<SearchTrack | null>(null);
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
+  const [favoriteMsg, setFavoriteMsg] = useState("");
+  const [favoriteMsgError, setFavoriteMsgError] = useState(false);
+  const [likedIds, setLikedIds] = useState<string[]>([]);
   const [killArmed, setKillArmed] = useState(false);
   const [seekDrag, setSeekDrag] = useState<number | null>(null);
   const [seekConfirm, setSeekConfirm] = useState<number | null>(null);
@@ -169,6 +180,68 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
     loadPlaylists(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, playlists.length]);
+
+  const runSearch = () => {
+    const keyword = searchDraft.trim();
+    if (!keyword) {
+      setSearchError("请输入歌曲名或歌手");
+      return;
+    }
+    setSearchLoading(true);
+    setSearchError("");
+    setSearchDone(false);
+    setFavoriteMsg("");
+    setFavoriteMsgError(false);
+    lianxinApi.musicSearch(keyword, 24)
+      .then((data) => {
+        setSearchResults(data.tracks ?? []);
+        setSearchDone(true);
+      })
+      .catch((error) => {
+        const raw = String((error as Error)?.message ?? "搜索失败");
+        setSearchError(/timed out|timeout|超时/i.test(raw) ? "音乐服务响应超时，请稍后重试" : raw);
+        setSearchResults([]);
+        setSearchDone(true);
+      })
+      .finally(() => setSearchLoading(false));
+  };
+
+  const toggleLike = (track: SearchTrack) => {
+    const next = !likedIds.includes(track.id);
+    lianxinApi.musicLikeTrack(track.id, next)
+      .then(() => setLikedIds((prev) => next ? [...prev, track.id] : prev.filter((id) => id !== track.id)))
+      .catch((error) => {
+        setFavoriteMsg(`红心收藏失败：${String((error as Error)?.message ?? "未知错误")}`);
+        setFavoriteMsgError(true);
+      });
+  };
+
+  const openFavorite = (track: SearchTrack) => {
+    setFavoriteMsg("");
+    setFavoriteMsgError(false);
+    setFavoriteTarget(track);
+    if (!playlists.length && !playlistLoading) loadPlaylists(0);
+  };
+
+  const doFavorite = (playlistId: string) => {
+    if (!favoriteTarget) return;
+    const track = favoriteTarget;
+    setFavoriteBusy(true);
+    setFavoriteMsg("");
+    setFavoriteMsgError(false);
+    lianxinApi.musicFavoriteTrack(track.id, playlistId)
+      .then(() => {
+        const name = playlists.find((item) => item.id === playlistId)?.name ?? playlistId;
+        setFavoriteMsg(`已将《${track.name}》收藏到《${name}》`);
+        setFavoriteMsgError(false);
+        setFavoriteTarget(null);
+      })
+      .catch((error) => {
+        setFavoriteMsg(`收藏失败：${String((error as Error)?.message ?? "未知错误")}`);
+        setFavoriteMsgError(true);
+      })
+      .finally(() => setFavoriteBusy(false));
+  };
 
   const playlistPageCount = Math.max(1, Math.ceil(playlistTotal / PLAYLIST_PAGE_SIZE));
   const playlistPageNumbers = (() => {
@@ -555,6 +628,7 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
           <button className={`music-panel-tab ${tab === "feedback" ? "is-active" : ""}`} onClick={() => setTab("feedback")}><Disc3 size={15} />{"听歌反馈"}</button>
           <button className={`music-panel-tab ${tab === "stats" ? "is-active" : ""}`} onClick={() => setTab("stats")}><ListMusic size={15} />{"统计"}</button>
           <button className={`music-panel-tab ${tab === "playlists" ? "is-active" : ""}`} onClick={() => setTab("playlists")}><ListMusic size={15} />{"我的歌单"}</button>
+          <button className={`music-panel-tab ${tab === "search" ? "is-active" : ""}`} onClick={() => setTab("search")}><Search size={15} />{"搜索"}</button>
           <div className="music-panel-tab-trailing">
             {roaming || roamingBusy ? (
               <span className="music-roaming-badge" title={roamingBusy ? "正在获取并检查私人推荐，请稍候…" : "私人漫游中 · 下一首和播完后自动续荐 · 退出后保留当前歌曲与队列"}>
@@ -634,6 +708,49 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
                 <button className="music-pager-btn" disabled={!playlistHasMore || playlistLoading} onClick={() => loadPlaylists(playlistPage + 1)}>下一页</button>
               </div>
             ) : null}
+          </div>
+        ) : tab === "search" ? (
+          <div className="music-queue music-search-view">
+            <div className="music-search-bar">
+              <input
+                className="music-search-input"
+                type="text"
+                value={searchDraft}
+                placeholder="搜索歌曲或歌手"
+                onChange={(event) => setSearchDraft(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter") runSearch(); }}
+              />
+              <button className="music-btn music-btn-primary" onClick={runSearch} disabled={searchLoading}>{searchLoading ? "搜索中..." : "搜索"}</button>
+            </div>
+            {searchError ? <p className="music-error-text">{searchError}</p> : null}
+            {favoriteMsg ? <p className={`music-search-notice ${favoriteMsgError ? "is-error" : ""}`}>{favoriteMsg}</p> : null}
+            {favoriteTarget ? (
+              <div className="music-favorite-picker">
+                <div className="music-favorite-picker-head">
+                  <span>{`收藏《${favoriteTarget.name}》到：`}</span>
+                  <button className="music-btn music-btn-small" onClick={() => setFavoriteTarget(null)}>取消</button>
+                </div>
+                {playlistLoading ? <div className="music-empty">正在加载歌单...</div>
+                  : playlists.length ? playlists.map((item) => (
+                    <button className="music-queue-item" key={item.id} disabled={favoriteBusy} onClick={() => doFavorite(item.id)}>
+                      <span className="music-queue-copy"><strong>{item.name}</strong><em>{`${item.trackCount ?? 0} 首歌曲`}</em></span>
+                      <span className="music-favorite-pick-action">{favoriteBusy ? "收藏中..." : "选择"}</span>
+                    </button>
+                  )) : <div className="music-empty">暂无歌单，请先在“我的歌单”中刷新</div>}
+              </div>
+            ) : null}
+            {searchResults.length ? searchResults.map((track, index) => (
+              <div className="music-queue-item" key={`${track.id}-${index}`}>
+                <span className="music-queue-index">{String(index + 1).padStart(2, "0")}</span>
+                <span className="music-queue-copy"><strong>{track.name || "未知歌曲"}</strong><em>{track.artist || "未知歌手"}{track.album ? ` · ${track.album}` : ""}</em></span>
+                <span className="music-track-actions">
+                  <button className={`music-btn music-btn-small ${likedIds.includes(track.id) ? "is-liked" : ""}`} title={likedIds.includes(track.id) ? "取消红心" : "红心收藏"} onClick={() => toggleLike(track)}><Heart size={12} fill={likedIds.includes(track.id) ? "currentColor" : "none"} /></button>
+                  <button className="music-btn music-btn-small" title="收藏到歌单" onClick={() => openFavorite(track)}>收藏</button>
+                  <button className="music-btn music-btn-small" title="下一首播放" onClick={() => onControl("queue-insert-next", { track: { id: track.id, name: track.name, artist: track.artist ?? "", album: track.album ?? "", coverUrl: track.coverUrl ?? "", durationMs: (track.durationMs ?? track.duration ?? 0) } })}>下一首</button>
+                </span>
+              </div>
+            )) : searchDone ? <div className="music-empty">没有找到相关歌曲</div>
+              : <div className="music-empty">输入歌曲名或歌手开始搜索</div>}
           </div>
         ) : tab === "feedback" ? (
           <div className="music-feedback-panel">
