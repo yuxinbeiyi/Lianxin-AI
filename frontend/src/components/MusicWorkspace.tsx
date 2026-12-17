@@ -150,6 +150,18 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
     : undefined;
   const vinylCover = music.coverUrl || currentQueueCover;
 
+  // 队列歌曲来自网易云数字 ID；本地歌曲无 ID，不能走红心/收藏接口。
+  const queueTrackId = (item: MusicTrack): string => {
+    const id = String(item.id ?? "").trim();
+    return /^\d+$/.test(id) ? id : "";
+  };
+  const queueAsSearchTrack = (item: MusicTrack): SearchTrack => ({
+    id: queueTrackId(item),
+    name: item.title || "未知曲目",
+    artist: item.artist || "",
+    coverUrl: item.coverUrl,
+  });
+
   useEffect(() => { setCoverFailed(false); }, [vinylCover]);
 
   const activeLyricIndex = (music.lyrics ?? []).reduce((acc, line, index) => {
@@ -550,6 +562,23 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
       .catch(() => { setSettingsMsg("保存失败"); setSettingsError(true); setSettingsSaving(false); });
   };
 
+  // 收藏歌单选择框提取到面板层，队列与搜索页共用。
+  const favoritePicker = favoriteTarget ? (
+    <div className="music-favorite-picker">
+      <div className="music-favorite-picker-head">
+        <span>{`收藏《${favoriteTarget.name}》到：`}</span>
+        <button className="music-btn music-btn-small" onClick={() => setFavoriteTarget(null)}>取消</button>
+      </div>
+      {playlistLoading ? <div className="music-empty">正在加载歌单...</div>
+        : playlists.length ? playlists.map((item) => (
+          <button className="music-queue-item" key={item.id} disabled={favoriteBusy} onClick={() => doFavorite(item.id)}>
+            <span className="music-queue-copy"><strong>{item.name}</strong><em>{`${item.trackCount ?? 0} 首歌曲`}</em></span>
+            <span className="music-favorite-pick-action">{favoriteBusy ? "收藏中..." : "选择"}</span>
+          </button>
+        )) : <div className="music-empty">暂无歌单，请先在“我的歌单”中刷新</div>}
+    </div>
+  ) : null;
+
   return (
     <section className="workspace music-workspace">
       {errorMsg ? (
@@ -655,15 +684,42 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
             ) : null}
           </div>
         </div>
+        {favoriteMsg ? <p className={`music-search-notice ${favoriteMsgError ? "is-error" : ""}`}>{favoriteMsg}</p> : null}
+        {favoritePicker}
         {tab === "queue" ? (
           <div className="music-queue">
-            {music.playlist && music.playlist.length > 0 ? music.playlist.map((item) => (
-              <button className={`music-queue-item ${item.index === music.current_index ? "is-current" : ""}`} key={`${item.id ?? item.index}`} onClick={() => onControl("select", { index: item.index })}>
-                <span className="music-queue-index">{item.index === music.current_index ? (playing ? <Play size={13} /> : <Pause size={13} />) : String((item.index ?? 0) + 1).padStart(2, "0")}</span>
-                <span className="music-queue-copy"><strong>{item.title || "未知曲目"}</strong>{item.artist ? <em>{item.artist}</em> : null}</span>
-                <span className="music-queue-duration">{fmt(item.duration)}</span>
-              </button>
-            )) : <div className="music-empty">{"当前没有播放列表，请在 Web 播放器中添加歌曲"}</div>}
+            {music.playlist && music.playlist.length > 0 ? music.playlist.map((item) => {
+              const trackId = queueTrackId(item);
+              const liked = Boolean(trackId) && likedIds.includes(trackId);
+              const track = queueAsSearchTrack(item);
+              return (
+                <div className={`music-queue-item ${item.index === music.current_index ? "is-current" : ""}`} key={`${item.id ?? item.index}`}>
+                  <button className="music-queue-select" title="播放此曲" onClick={() => onControl("select", { index: item.index })}>
+                    <span className="music-queue-index">{item.index === music.current_index ? (playing ? <Play size={13} /> : <Pause size={13} />) : String((item.index ?? 0) + 1).padStart(2, "0")}</span>
+                    <span className="music-queue-copy"><strong>{item.title || "未知曲目"}</strong>{item.artist ? <em>{item.artist}</em> : null}</span>
+                    <span className="music-queue-duration">{fmt(item.duration)}</span>
+                  </button>
+                  <span className="music-track-actions">
+                    <button
+                      className={`music-btn music-btn-small ${liked ? "is-liked" : ""}`}
+                      title={!trackId ? "本地歌曲不支持红心" : liked ? "取消红心" : "红心收藏"}
+                      disabled={!trackId}
+                      onClick={() => toggleLike(track)}
+                    >
+                      <Heart size={12} fill={liked ? "currentColor" : "none"} />
+                    </button>
+                    <button
+                      className="music-btn music-btn-small"
+                      title={!trackId ? "本地歌曲不支持收藏到歌单" : "收藏到歌单"}
+                      disabled={!trackId}
+                      onClick={() => openFavorite(track)}
+                    >
+                      收藏
+                    </button>
+                  </span>
+                </div>
+              );
+            }) : <div className="music-empty">{"当前没有播放列表，请在 Web 播放器中添加歌曲"}</div>}
           </div>
         ) : tab === "lyrics" ? (
           <div className="music-lyrics-view">
@@ -723,22 +779,6 @@ export function MusicWorkspace({ music, onControl, onRefresh, errorMsg, onDismis
               <button className="music-btn music-btn-primary" onClick={runSearch} disabled={searchLoading}>{searchLoading ? "搜索中..." : "搜索"}</button>
             </div>
             {searchError ? <p className="music-error-text">{searchError}</p> : null}
-            {favoriteMsg ? <p className={`music-search-notice ${favoriteMsgError ? "is-error" : ""}`}>{favoriteMsg}</p> : null}
-            {favoriteTarget ? (
-              <div className="music-favorite-picker">
-                <div className="music-favorite-picker-head">
-                  <span>{`收藏《${favoriteTarget.name}》到：`}</span>
-                  <button className="music-btn music-btn-small" onClick={() => setFavoriteTarget(null)}>取消</button>
-                </div>
-                {playlistLoading ? <div className="music-empty">正在加载歌单...</div>
-                  : playlists.length ? playlists.map((item) => (
-                    <button className="music-queue-item" key={item.id} disabled={favoriteBusy} onClick={() => doFavorite(item.id)}>
-                      <span className="music-queue-copy"><strong>{item.name}</strong><em>{`${item.trackCount ?? 0} 首歌曲`}</em></span>
-                      <span className="music-favorite-pick-action">{favoriteBusy ? "收藏中..." : "选择"}</span>
-                    </button>
-                  )) : <div className="music-empty">暂无歌单，请先在“我的歌单”中刷新</div>}
-              </div>
-            ) : null}
             {searchResults.length ? searchResults.map((track, index) => (
               <div className="music-queue-item" key={`${track.id}-${index}`}>
                 <span className="music-queue-index">{String(index + 1).padStart(2, "0")}</span>
