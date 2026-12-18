@@ -297,11 +297,6 @@ _RESOURCE_GROUPS = {
     "shoulder_observe": "hardware",
     "shoulder_face_track": "hardware",
     "stop_face_tracking": "hardware",
-    # 具身模拟（共享权威 WorldState，运动任务必须按提交顺序执行）
-    "navigate_to_marker": "physical",
-    "move_snake": "physical",
-    "cancel_embodied_task": "physical",
-    "get_embodied_status": "physical",
 }
 _resource_locks: dict[str, threading.Lock] = {}
 _resource_init_lock = threading.Lock()
@@ -4506,18 +4501,9 @@ class AgentCore:
             else:
                 return self._execution_notice('memory_lookup_unavailable', '聊天记录检索暂不可用，本次未完成核对。', state='failed', fallback="我目前无法核对这段历史聊天记录，因为聊天记录检索工具没有可用。"
                     "因此我不会给你一个未经验证的具体时间或原话。")
-        if required_tool == "navigate_to_marker" and not any(
-            token in _msg_for_match.lower() for token in ("标记", "前往", "到达", "去")
-        ):
-            required_tool = None
         if required_tool:
             forced_tool = required_tool
             print(f"[工具契约] request={required_tool} required=True available=True", flush=True)
-        if forced_tool == "navigate_to_marker":
-            messages.append({
-                "role": "system",
-                "content": "用户正在命令虚拟世界中的贪吃蛇前往食物标记。必须调用 navigate_to_marker，标记 ID 使用 marker_001；不得声称自己无法移动。",
-            })
 
         # ── 三层熔断器状态 ──
         _content_drought_count = 0           # 连续无实质进展且无文本的轮数

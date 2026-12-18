@@ -716,24 +716,26 @@
 
   // TTS 在 Python 侧整段播放，没有可读的实时电平；用回复文本估算音节包络，
   // 再交给运行时的 setVoiceLevel 生成嘴型（现有 speakKana 只支持假名）。
+  // 嘴型节奏原本约 316 字/分钟，比 TTS 吐字偏快；统一放慢一倍（所有时间 ×2）。
+  const MOUTH_TIME_SCALE = 2;
   const SPEECH_PAUSE = /[，。！？、；：,.!?;:…]/;
   function setSpeech(text) {
     const source = String(text || "").trim();
     const parts = [];
     let at = 0;
     for (const ch of Array.from(source)) {
-      if (SPEECH_PAUSE.test(ch)) { at += 0.32; continue; }
-      if (/\s/.test(ch)) { at += 0.08; continue; }
-      parts.push({ at: at, dur: 0.16 + Math.random() * 0.1, amp: 0.45 + Math.random() * 0.45 });
-      at += 0.19;
+      if (SPEECH_PAUSE.test(ch)) { at += 0.32 * MOUTH_TIME_SCALE; continue; }
+      if (/\s/.test(ch)) { at += 0.08 * MOUTH_TIME_SCALE; continue; }
+      parts.push({ at: at, dur: (0.16 + Math.random() * 0.1) * MOUTH_TIME_SCALE, amp: 0.45 + Math.random() * 0.45 });
+      at += 0.19 * MOUTH_TIME_SCALE;
     }
     speechSchedule = parts.length ? parts : null;
     speechStartedAt = performance.now();
   }
 
   function speechLevel(now) {
-    if (!speechSchedule) return 0.25 + 0.2 * Math.sin((now - speechStartedAt) / 90);
-    const duration = speechSchedule[speechSchedule.length - 1].at + 0.5;
+    if (!speechSchedule) return 0.25 + 0.2 * Math.sin((now - speechStartedAt) / (90 * MOUTH_TIME_SCALE));
+    const duration = speechSchedule[speechSchedule.length - 1].at + 0.5 * MOUTH_TIME_SCALE;
     const t = ((now - speechStartedAt) / 1000) % duration;
     let level = 0;
     for (let i = 0; i < speechSchedule.length; i += 1) {

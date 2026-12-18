@@ -4,7 +4,6 @@
 # 批量安装（全部功能）：  pip install -r requirements.txt
 # 轻量安装：复制本文件后，把不需要的可选分区注释掉再安装。
 # 本文件按功能分区；注释行不影响 pip 安装。
-# 物理世界模拟器服务仅需 aiohttp，已含于“核心依赖”。
 # ============================================================================
 
 # ── 新版界面（frontend/ = React + TypeScript + Vite + Tauri 2）说明 ─────────
@@ -18,11 +17,10 @@
 # 旧版 PyQt5 主界面仍然用 python main.py 启动。
 # ───────────────────────────────────────────────────────────────────────────
 
-# ── 核心依赖（桌面版基础：云端对话、SQLite 记忆、PyQt 界面、具身模拟器） ──
+# ── 核心依赖（桌面版基础：云端对话、SQLite 记忆、PyQt 界面） ──
 # 注：PyQt5 / PyQtWebEngine / QDarkStyle 服务于旧版 PyQt5 主界面与内嵌 WebEngine
 #     面板；新版 Tauri 界面不加载这些界面组件（api_server.py 只在 QQ 桥接等
 #     少数功能里按需引用 PyQt5）。
-aiohttp==3.13.5
 aiosqlite==0.22.1
 APScheduler==3.11.3
 beautifulsoup4==4.14.3

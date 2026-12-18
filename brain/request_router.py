@@ -70,7 +70,6 @@ CAPABILITY_TO_TOOLS: dict[str, set[str]] = {
     "weather": {"get_weather", "set_user_city"},
     "bilibili": {"bilibili_search", "bilibili_add_tag", "bilibili_list_tags"},
     "time_capsule": {"read_diary", "write_diary"},
-    "embodied": {"navigate_to_marker", "move_snake", "cancel_embodied_task", "get_embodied_status"},
     "hardware": {
         "shoulder_photo", "shoulder_pan", "shoulder_tilt", "shoulder_center",
         "shoulder_status", "shoulder_temp", "shoulder_servo", "shoulder_observe",
@@ -127,7 +126,6 @@ CAPABILITY_DESCRIPTIONS = {
     "weather": "查询实时天气",
     "bilibili": "搜索或管理 B 站内容",
     "time_capsule": "读取或写入时间胶囊日记",
-    "embodied": "在莲心虚拟世界中导航、移动或查询贪吃蛇执行状态",
     "hardware": "控制肩载设备、ESP32-CAM 及相关观测和云台能力",
 }
 
@@ -272,7 +270,6 @@ _PRIMARY_EXECUTION_TOOLS = {
     "web_research": "web_search",
     "weather": "get_weather",
     "time": "get_current_time",
-    "embodied": "navigate_to_marker",
 }
 
 
@@ -988,13 +985,6 @@ def classify_request(message: str, *, recent_messages: Iterable[dict] = (),
     ):
         capabilities.add("memory_write")
         reasons.append("用户要求写入/修改/删除记忆")
-    if any(token in lowered for token in (
-        "坦克", "贪吃蛇", "虚拟世界", "地图标记", "食物", "标记的位置", "标记点", "前往标记", "到达标记",
-        "左转", "右转", "急停", "取消任务",
-    )):
-        capabilities.add("embodied")
-        reasons.append("虚拟世界具身任务")
-
     if _CONTACTS_INQUIRY_RE.search(text):
         capabilities.add("contacts")
         reasons.append("主人询问近期互动联系人或QQ好友列表")
