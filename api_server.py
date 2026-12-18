@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 # 否则这些库会在 import 时把 root logger 拉到 DEBUG，把 debug.log 刷成几十 MB。
 from utils import log_hygiene
 log_hygiene.install()
+from utils import tts_obs  # 临时诊断埋点，撤销时删除本行
 
 from config import get_tts_config, save_tts_config
 
@@ -1766,12 +1767,16 @@ class LianxinBridge:
             raise ValueError("朗读内容不能为空")
         from utils.settings import SettingsManager
         if SettingsManager().silent_mode:
+            tts_obs.emit("speak.muted", text_len=len(str(text or "")), caller=tts_obs.caller())
             return {"speaking": False, "muted": True}
         with self._tts_lock:
             if generation is not None and generation != self._tts_generation:
+                tts_obs.emit("speak.cancel_enter", req_gen=generation, cur_gen=self._tts_generation,
+                             text_len=len(str(text or "")), caller=tts_obs.caller())
                 return {"speaking": False, "cancelled": True}
             self.stop_speaking()
             generation = self._tts_generation
+        tts_obs.emit("speak.start", gen=generation, text_len=len(str(text or "")), caller=tts_obs.caller())
         from voice.speaker import VoiceSpeaker
         if not voice:
             try:
@@ -1807,6 +1812,7 @@ class LianxinBridge:
             voice_manager = self._voice
             with self._tts_lock:
                 if generation != self._tts_generation:
+                    tts_obs.emit("speak.cancel_in_thread", gen=generation, cur_gen=self._tts_generation)
                     return
                 if voice_manager is not None:
                     voice_manager.pause_vad()
@@ -1824,31 +1830,47 @@ class LianxinBridge:
                                 self._voice_events.append({"id": time.time_ns(), "type": "voice.tts", "state": "idle"})
         with self._tts_lock:
             if generation != self._tts_generation:
+                tts_obs.emit("speak.cancel_before_worker", gen=generation, cur_gen=self._tts_generation)
                 return {"speaking": False, "cancelled": True}
             self._tts_worker = speaker
+        tts_obs.emit("speak.worker_started", gen=generation)
         threading.Thread(target=run, name="lianxin-api-tts", daemon=True).start()
         return {"speaking": True}
 
     def prepare_speech(self, text: str, generation: int | None = None) -> dict:
         if not str(text or "").strip():
             raise ValueError("Speech text must not be empty")
+        req_gen, text_str = generation, str(text)
         from utils.settings import SettingsManager
         if SettingsManager().silent_mode:
+            tts_obs.emit("prepare.muted", req_gen=req_gen, text_len=len(text_str))
             return {"prepared": False, "muted": True}
         import uuid
         from voice.speaker import VoiceSpeaker
         with self._tts_lock:
             if generation is not None and generation != self._tts_generation:
+                tts_obs.emit("prepare.cancel_enter", req_gen=req_gen, cur_gen=self._tts_generation,
+                             text_len=len(text_str), text_head=text_str[:40])
                 return {"prepared": False, "cancelled": True}
             generation = self._tts_generation
+        tts_obs.emit("prepare.start", gen=generation, req_gen=req_gen,
+                     text_len=len(text_str), text_head=text_str[:40], caller=tts_obs.caller())
         from config import get_tts_config
         voice = str(get_tts_config().get("edge_tts_voice") or "zh-CN-XiaoxiaoNeural")
         speaker = VoiceSpeaker(voice=voice)
-        path = speaker.prepare(str(text))
+        started = time.monotonic()
+        path = speaker.prepare(text_str)
+        elapsed = time.monotonic() - started
         if not path:
+            tts_obs.emit("prepare.unavailable", gen=generation, text_len=len(text_str),
+                         elapsed_s=round(elapsed, 2), text_head=text_str[:40])
             return {"prepared": False, "unavailable": True}
+        tts_obs.emit("prepare.ok", gen=generation, text_len=len(text_str),
+                     elapsed_s=round(elapsed, 2))
         with self._tts_lock:
             if generation != self._tts_generation:
+                tts_obs.emit("prepare.cancel_after_synth", gen=generation,
+                             cur_gen=self._tts_generation, text_len=len(text_str))
                 speaker._remove_temp_file(path)
                 return {"prepared": False, "cancelled": True}
             prepared_id = uuid.uuid4().hex
@@ -1857,31 +1879,41 @@ class LianxinBridge:
                 expired_speaker, expired_path, _ = self._prepared_tts.pop(expired_id)
                 expired_speaker._remove_temp_file(expired_path)
             self._prepared_tts[prepared_id] = (speaker, path, generation)
+        tts_obs.emit("prepare.registered", gen=generation, id=prepared_id)
         return {"prepared": True, "id": prepared_id}
 
     def play_prepared_speech(self, prepared_id: str) -> dict:
         with self._tts_lock:
             prepared = self._prepared_tts.pop(str(prepared_id or ""), None)
             if prepared is None:
+                tts_obs.emit("play.not_found", id=prepared_id, cur_gen=self._tts_generation,
+                             caller=tts_obs.caller())
                 return {"played": False, "cancelled": True}
             speaker, path, generation = prepared
             if generation != self._tts_generation:
+                tts_obs.emit("play.cancel_gen", id=prepared_id, gen=generation,
+                             cur_gen=self._tts_generation)
                 speaker._remove_temp_file(path)
                 return {"played": False, "cancelled": True}
             from utils.settings import SettingsManager
             if SettingsManager().silent_mode:
+                tts_obs.emit("play.muted", id=prepared_id, gen=generation)
                 speaker._remove_temp_file(path)
                 return {"played": False, "muted": True}
             previous = self._tts_worker
             if previous is not None and previous is not speaker:
+                tts_obs.emit("play.busy", id=prepared_id, gen=generation,
+                             other_worker=str(type(previous).__name__))
                 speaker._remove_temp_file(path)
                 return {"played": False, "busy": True}
+            tts_obs.emit("play.start", id=prepared_id, gen=generation)
             self._tts_worker = speaker
             voice_manager = self._voice
             if voice_manager is not None:
                 voice_manager.pause_vad()
                 with self._voice_lock:
                     self._voice_events.append({"id": time.time_ns(), "type": "voice.tts", "state": "speaking"})
+        started = time.monotonic()
         try:
             played = speaker.play_prepared(path)
         finally:
@@ -1892,13 +1924,20 @@ class LianxinBridge:
                         voice_manager.resume_vad()
                         with self._voice_lock:
                             self._voice_events.append({"id": time.time_ns(), "type": "voice.tts", "state": "idle"})
-        return {"played": bool(played) and generation == self._tts_generation,
-                "cancelled": generation != self._tts_generation}
+        with self._tts_lock:
+            cancelled = generation != self._tts_generation
+        tts_obs.emit("play.done", id=prepared_id, gen=generation, played=bool(played),
+                     cancelled=cancelled, elapsed_s=round(time.monotonic() - started, 2))
+        return {"played": bool(played) and not cancelled, "cancelled": cancelled}
 
     def stop_speaking(self) -> dict:
         from skills.语音合成.tools import stop_voice_playback
         with self._tts_lock:
+            old_generation = self._tts_generation
             self._tts_generation += 1
+            tts_obs.emit("stop.generation_bump", old_gen=old_generation,
+                         new_gen=self._tts_generation, prepared=len(self._prepared_tts),
+                         caller=tts_obs.caller(depth=5))
             stop_voice_playback()
             speaker = self._tts_worker
             self._tts_worker = None
@@ -6804,6 +6843,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not trusted_origin(self.headers.get("Origin", "")):
                     return self._send({"error": "untrusted_decision_origin"}, 403)
             body = self._body()
+            # 临时诊断埋点：前端把取消/失败事件镜像到 logs/tts_obs.log
+            if path == "/api/_obs/log":
+                if isinstance(body, dict):
+                    fields = {
+                        str(key)[:32]: str(value)[:160]
+                        for key, value in dict(body).items()
+                        if key != "event"
+                    }
+                    tts_obs.emit("FE." + str(body.get("event") or "event")[:80], **fields)
+                return self._send({"ok": True})
             if path == '/api/alarm-panel/action':
                 from brain.decision_settings import trusted_origin
                 if not trusted_origin(self.headers.get('Origin', '')):

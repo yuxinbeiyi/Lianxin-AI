@@ -11,6 +11,13 @@ import tempfile
 import time
 import pygame
 
+from utils import tts_obs  # 临时诊断埋点，撤销时删除本行
+
+try:
+    import psutil as _OBS_PSUTIL  # 临时诊断：记录可用内存，撤销时删除
+except Exception:
+    _OBS_PSUTIL = None
+
 logger = logging.getLogger("VoiceSpeaker")
 
 
@@ -34,6 +41,16 @@ class VoiceSpeaker:
                     pygame.init()
                 pygame.mixer.init()
                 self._ready = True
+
+    @staticmethod
+    def _obs_play(event: str, **fields):
+        """播放时间线埋点：附带可用内存，用于区分合成慢 vs 内存抖动。"""
+        if _OBS_PSUTIL is not None:
+            try:
+                fields["mem_free_mb"] = int(_OBS_PSUTIL.virtual_memory().available / (1024 * 1024))
+            except Exception:
+                pass
+        tts_obs.emit(event, **fields)
 
     # ── 文本清洗方法 ─────────────────────────────────
     def _clean_text_for_tts(self, text: str) -> str:
@@ -249,13 +266,21 @@ class VoiceSpeaker:
     def prepare(self, text: str) -> str | None:
         """Synthesize a short speech segment without starting playback."""
         if not text or not text.strip():
+            tts_obs.emit("speaker.prepare_empty", raw_len=0)
             return None
         cleaned_text = self._clean_text_for_tts(text)
         if not cleaned_text:
+            tts_obs.emit("speaker.prepare_empty", raw_len=len(text), text_head=text[:40])
             return None
         if self._stop_flag:
+            tts_obs.emit("speaker.prepare_stopped", raw_len=len(text))
             return None
-        return self._synthesize(cleaned_text)
+        tts_obs.emit("speaker.prepare_call", raw_len=len(text), cleaned_len=len(cleaned_text),
+                     text_head=cleaned_text[:40])
+        result = self._synthesize(cleaned_text)
+        tts_obs.emit("speaker.prepare_result", ok=bool(result),
+                     cleaned_len=len(cleaned_text))
+        return result
 
     def play_prepared(self, path: str) -> bool:
         """Play a previously synthesized segment and always release its file."""
@@ -320,13 +345,21 @@ class VoiceSpeaker:
         # ── 单句：快速路径（无流水线开销） ──────────
         if len(sentences) == 1:
             tmp_path = None
+            _synth_t0 = time.time()
+            self._obs_play("pipe.single_synth_start", text_len=len(sentences[0]),
+                           text_head=sentences[0][:24],
+                           has_ascii=bool(re.search(r"[A-Za-z0-9]", sentences[0])))
             try:
                 tmp_path = self._synthesize_sentence(
                     sentences[0], engine, unified_mood, tts_speed,
                     prefer_edge=prefer_edge,
                 )
+                self._obs_play("pipe.single_synth_done", ok=bool(tmp_path),
+                               synth_s=round(time.time() - _synth_t0, 2))
                 if tmp_path and not self._stop_flag:
+                    self._obs_play("pipe.single_play_start")
                     self._play(tmp_path)
+                    self._obs_play("pipe.single_play_done")
             finally:
                 self._remove_temp_file(tmp_path)
             return
@@ -337,6 +370,7 @@ class VoiceSpeaker:
         temp_files = []
         queue_done = object()
 
+        # ── 临时诊断：给队列元素带上句子序号，测量播放空档 ──
         def _producer():
             for i, sent in enumerate(sentences):
                 if self._stop_flag:
@@ -345,26 +379,43 @@ class VoiceSpeaker:
                 if not sent.strip():
                     continue
 
+                _synth_t0 = time.time()
+                self._obs_play("pipe.synth_start", seq=i, text_len=len(sent),
+                               text_head=sent[:24], has_ascii=bool(re.search(r"[A-Za-z0-9]", sent)))
                 tmp_path = self._synthesize_sentence(
                     sent, engine, unified_mood, tts_speed, sequence=i,
                     prefer_edge=prefer_edge,
                 )
+                self._obs_play("pipe.synth_done", seq=i, ok=bool(tmp_path),
+                               synth_s=round(time.time() - _synth_t0, 2))
                 if tmp_path:
                     temp_files.append(tmp_path)
-                    audio_queue.put(tmp_path)
+                    audio_queue.put((i, tmp_path, _synth_t0))
 
             audio_queue.put(queue_done)
 
         prod = threading.Thread(target=_producer, daemon=True)
         prod.start()
 
+        _last_play_end = None
         while True:
-            tmp_path = audio_queue.get()
-            if tmp_path is queue_done:
+            item = audio_queue.get()
+            if item is queue_done:
                 break
+            i, tmp_path, _synth_t0 = item
+            _now = time.time()
+            self._obs_play(
+                "pipe.dequeue", seq=i,
+                wait_s=round(_now - (_last_play_end if _last_play_end is not None else _synth_t0), 2),
+                since_synth_s=round(_now - _synth_t0, 2),
+            )
             if self._stop_flag:
                 continue
+            _play_t0 = time.time()
+            self._obs_play("pipe.play_start", seq=i)
             self._play(tmp_path)
+            _last_play_end = time.time()
+            self._obs_play("pipe.play_done", seq=i, play_s=round(_last_play_end - _play_t0, 2))
 
         prod.join(timeout=3)
 
@@ -431,12 +482,18 @@ class VoiceSpeaker:
             wav_path = self._new_temp_path(f"{tag}.wav")
             if engine.synthesize_gpt_wav(text, wav_path, mood=mood, speed=speed):
                 logger.info(f"TTS 使用 GPT-SoVITS（WAV，text_len={len(text)}）")
+                tts_obs.emit("speaker.sentence_ok", engine="gpt_sovits", text_len=len(text),
+                             text_head=text[:40], mood=str(mood))
                 return wav_path
             self._remove_temp_file(wav_path)
             logger.warning("GPT-SoVITS 合成失败，这一句不再朗读")
+            tts_obs.emit("speaker.sentence_failed", engine="gpt_sovits", text_len=len(text),
+                         text_head=text[:40], mood=str(mood))
             tts_health.note_engine_failure("gpt_sovits", "GPT-SoVITS 合成失败")
         else:
             logger.warning("GPT-SoVITS 不可用，这一句不再朗读")
+            tts_obs.emit("speaker.sentence_failed", engine="unavailable", text_len=len(text),
+                         text_head=text[:40], mood=str(mood))
             tts_health.note_engine_failure("gpt_sovits", "GPT-SoVITS 未配置或不可用")
 
         return None
@@ -476,6 +533,8 @@ class VoiceSpeaker:
             return mp3_path
         except Exception as e:
             logger.error(f"Edge-TTS 合成失败（已丢弃分句「{text[:30]}」）: {e}")
+            tts_obs.emit("speaker.sentence_failed", engine="edge_tts", text_len=len(text),
+                         text_head=text[:40], error=str(e)[:200])
             tts_health.note_engine_failure("edge_tts", tts_health.describe_error(e))
             self._remove_temp_file(mp3_path)
             return None
@@ -502,6 +561,7 @@ class VoiceSpeaker:
                                              prefer_edge=prefer_edge)
         except Exception as e:
             print(f"[TTS合成出错] {e}")
+            tts_obs.emit("speaker.synthesize_exception", error=str(e)[:200])
             return None
 
     async def _async_synthesize(self, text: str, path: str):

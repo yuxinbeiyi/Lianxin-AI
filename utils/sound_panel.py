@@ -20,16 +20,49 @@ def state():
 
 
 def references():
+    """列出可选的参考音频。
+
+    过滤规则：config.json 中 mood=legacy_disabled 的旧声线不展示——它们与当前
+    声线模型不匹配（如切到唐语歌 v2ProPlus 后，旧的日文/英文参考音频会让
+    prompt_language 变成日语/英语，触发缺依赖或音色失真）。若用户当前指定的
+    ref_wav_override 指向被禁用的音频，则保留该项并标注，避免下拉框与已保存值不一致。
+    """
+    import json
+
     from brain.tts_engine import _get_ref_wavs_dir
+    from config import get_tts_config
+
     roots = [Path(__file__).resolve().parents[1] / "skills" / "语音合成" / "ref_wavs", Path.home() / ".lianxin" / "tts" / "ref_wavs"]
     configured = _get_ref_wavs_dir()
     if configured:
         roots.insert(0, Path(configured))
+
+    # 收集 config.json 中的标签与禁用标记（按音频文件名索引）
+    meta: dict = {}
+    for root in roots:
+        cfg_file = root / "config.json" if root.is_dir() else None
+        if cfg_file and cfg_file.is_file():
+            try:
+                raw = json.loads(cfg_file.read_text(encoding="utf-8")).get("ref_wavs", {})
+                for name, info in raw.items():
+                    if isinstance(info, dict):
+                        meta[Path(name).name] = info
+            except Exception:
+                pass
+
+    override = str(get_tts_config().get("ref_wav_override", "") or "").strip()
     items = {}
     for root in roots:
         if root.is_dir():
             for path in sorted(root.rglob("*.wav")):
-                items[str(path)] = {"path": str(path), "label": f"[{path.parent.name}] {path.name}"}
+                info = meta.get(path.name, {})
+                disabled = info.get("mood") == "legacy_disabled"
+                if disabled and str(path) != override:
+                    continue
+                label = info.get("label") or f"[{path.parent.name}] {path.name}"
+                if disabled:
+                    label = f"[旧声线·已弃用] {path.name}"
+                items[str(path)] = {"path": str(path), "label": label}
     return {"items": list(items.values())}
 
 

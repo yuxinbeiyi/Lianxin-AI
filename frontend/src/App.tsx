@@ -2851,6 +2851,8 @@ export function App() {
   const revealSegments = async (plan: { key: string; parts: string[] }, generation: number) => {
     const token = segmentTokenRef.current + 1;
     segmentTokenRef.current = token;
+    void lianxinApi.reportObs("FE.reveal_start", { token, gen: generation, parts: plan.parts.length });
+    let mismatchLogged = false;
 
     await playSpeechSequence(plan.parts, generation, {
       prepare: lianxinApi.prepareSpeech,
@@ -2858,7 +2860,16 @@ export function App() {
       speak: lianxinApi.speak,
       reveal: (count) => setSegmentShown((current) => ({ ...current, [plan.key]: count })),
       notify: () => lianxinApi.playSound("lianxinSend.mp3"),
-      isCurrent: () => token === segmentTokenRef.current,
+      isCurrent: () => {
+        const current = token === segmentTokenRef.current;
+        if (!current && !mismatchLogged) {
+          mismatchLogged = true;
+          void lianxinApi.reportObs("FE.token_mismatch", {
+            token, currentToken: segmentTokenRef.current, gen: generation,
+          });
+        }
+        return current;
+      },
       beforePlay: () => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())),
       wait: (ms) => new Promise<void>((resolve) => window.setTimeout(resolve, ms)),
       pauseMs: () => {
@@ -2870,6 +2881,10 @@ export function App() {
 
   const cancelSegments = () => {
     segmentTokenRef.current += 1;
+    void lianxinApi.reportObs("FE.cancel_segments", {
+      token: segmentTokenRef.current,
+      stack: (new Error().stack || "").slice(0, 300),
+    });
     speechStopRef.current = speechStopRef.current
       .then(() => lianxinApi.stopSpeaking())
       .then((result) => result.generation)
@@ -3173,6 +3188,10 @@ export function App() {
           setSegmentShown((current) => ({ ...current, [plan.key]: 0 }));
         } else void lianxinApi.playSound("lianxinSend.mp3").catch(() => undefined);
         const generation = await speechStopRef.current;
+        void lianxinApi.reportObs("FE.generation_after_stop", {
+          gen: generation ?? -1, turnGeneration, currentTurn: turnGenerationRef.current,
+          hasPlan: !!plan, parts: plan?.parts.length ?? 0,
+        });
         if (turnGeneration !== turnGenerationRef.current) return;
         if (plan && generation !== null) void revealSegments(plan, generation);
         else if (generation === null && plan) void revealSegments(plan, 0);

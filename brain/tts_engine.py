@@ -30,6 +30,8 @@ from typing import Optional, Callable
 import warnings
 warnings.simplefilter("ignore", ResourceWarning)
 
+from utils import tts_obs  # 临时诊断埋点，撤销时删除本行
+
 
 logger = logging.getLogger("TtsEngine")
 
@@ -251,6 +253,11 @@ def _ensure_worker() -> subprocess.Popen:
         raise RuntimeError(f"Worker 脚本不存在: {worker_script}")
 
     env = os.environ.copy()
+    # 清理宿主进程的 PYTHONPATH 污染：桌面端若从带自定义 PYTHONPATH 的终端
+    # （如 WorkBuddy shim）启动，子进程会继承它并遮蔽 GPT-SoVITS runtime 的
+    # 依赖（典型症状：v2ProPlus 合成报 No module named 'pyopenjtalk'）。
+    # GPT-SoVITS worker 会自行把 runtime 与 gs_path 注入 sys.path，无需外部注入。
+    env.pop("PYTHONPATH", None)
     env["PYTHONUTF8"] = "1"
     env["USE_TF"] = "0"
     env["GPT_SOVITS_PATH"] = gs_path
@@ -534,7 +541,7 @@ def _pick_ref(text: str, mood_hint: Optional[str] = None) -> Optional[dict]:
     cfg = get_tts_config()
     override = cfg.get("ref_wav_override", "").strip()
     if override and os.path.isfile(override):
-        if cfg.get("gpt_sovits_version") not in ("v3", "v4"):
+        if cfg.get("gpt_sovits_version") not in ("v3", "v4", "v2ProPlus"):
             return {"path": override, "text": "", "lang": "中文"}
         from brain.ref_transcriber import get_transcript
         text, lang = get_transcript(override)
@@ -770,6 +777,7 @@ class TtsEngine:
         """
         if not _is_gpt_sovits_available():
             logger.info("GPT-SoVITS 不可用，跳过 WAV 合成")
+            tts_obs.emit("engine.unavailable", text_len=len(text or ""), mood=str(mood))
             return False
         # 冷启动（worker 未运行）要加载模型，可能耗时数十秒；
         # 期间给界面一个可见提示，避免用户以为莲心卡死。
@@ -781,6 +789,7 @@ class TtsEngine:
             return self._synthesize_gpt_sovits(text, output_path, mood, speed)
         except Exception as e:
             logger.warning(f"GPT-SoVITS WAV 合成失败: {e}")
+            tts_obs.emit("engine.exception", text_len=len(text or ""), error=str(e)[:200])
             return False
         finally:
             if cold_start:
@@ -896,6 +905,9 @@ class TtsEngine:
             f"ref={os.path.basename(ref['path'])}, text_len={len(text)}"
         )
 
+        tts_obs.emit("engine.request_start", text_len=len(text), mood=str(detected_mood),
+                     ref=os.path.basename(str(ref.get("path") or "")))
+        _request_started = time.monotonic()
         # 发送请求到 worker（加锁防止多线程并发读写同一个子进程 stdin/stdout）
         with _worker_lock:
             worker = _ensure_worker()
@@ -923,6 +935,8 @@ class TtsEngine:
             reader.join(timeout=300)  # 首运行含模型加载，最多等 5 分钟
 
             if reader.is_alive():
+                tts_obs.emit("engine.timeout", text_len=len(text),
+                             elapsed_s=round(time.monotonic() - _request_started, 2))
                 _close_worker()
                 raise RuntimeError("GPT-SoVITS 合成超时（300s）")
 
@@ -932,12 +946,19 @@ class TtsEngine:
             try:
                 data = json.loads(response_line or "")
             except json.JSONDecodeError:
+                tts_obs.emit("engine.bad_response", text_len=len(text),
+                             response=str(response_line)[:200])
                 _close_worker()
                 raise RuntimeError(f"解析 worker 响应失败: {response_line}")
 
         if data.get("success"):
+            tts_obs.emit("engine.ok", text_len=len(text),
+                         elapsed_s=round(time.monotonic() - _request_started, 2))
             return True
         else:
+            tts_obs.emit("engine.worker_failure", text_len=len(text),
+                         error=str(data.get("error", "未知错误"))[:200],
+                         elapsed_s=round(time.monotonic() - _request_started, 2))
             raise RuntimeError(data.get("error", "未知错误"))
 
     def _get_edge_tts_available(self) -> bool:

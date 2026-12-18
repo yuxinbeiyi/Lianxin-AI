@@ -20,6 +20,30 @@ import scipy.io.wavfile
 import tempfile
 import asyncio
 
+# 临时诊断埋点：worker 是独立子进程，且 GPT-SoVITS 反序列化权重时依赖
+# runtime 的 utils.HParams。绝不能把莲心项目根塞进 sys.path，也不能在这里
+# import 莲心的 utils（会把 runtime 的 utils 遮蔽，导致权重加载失败）。
+# 因此直接内联一个最小日志写入器，只拼绝对路径、不改 sys.path。
+import threading as _obs_threading
+import time as _obs_time
+
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_OBS_PATH = os.path.join(_PROJECT_ROOT, "logs", "tts_obs.log")
+_OBS_LOCK = _obs_threading.Lock()
+
+
+def _obs(event, **fields):
+    try:
+        detail = " ".join(
+            f"{k}={str(v).replace(chr(10), chr(92) + 'n')[:200]}" for k, v in fields.items()
+        )
+        line = f"{_obs_time.strftime('%Y-%m-%d %H:%M:%S')} {event} {detail}\n"
+        with _OBS_LOCK:
+            os.makedirs(os.path.dirname(_OBS_PATH), exist_ok=True)
+            with open(_OBS_PATH, "a", encoding="utf-8") as handle:
+                handle.write(line)
+    except Exception:
+        pass
 
 
 def _detect_language(text: str) -> str:
@@ -54,7 +78,19 @@ def synthesize(gs_path: str, text: str, ref_wav: str, output_path: str,
                how_to_cut: str = "不切", pause_second: float = 0.3,
                speed: float = 1.0, ref_text: str = "", ref_lang: str = "中文") -> dict:
     """执行一次 GPT-SoVITS 合成，返回 {"success": bool, "output": str, "error": str}。"""
-    from GPT_SoVITS.inference_webui import get_tts_wav # type: ignore
+    from GPT_SoVITS import inference_webui as _iw  # type: ignore
+    # inference_webui 顶层用裸 except 吞掉 SoVITS 权重初始化异常；若初始化
+    # 失败，hps 等全局量不存在，get_tts_wav 只会报误导性的 "hps is not defined"。
+    # 这里显式检查并重放一次，把真实异常暴露出来（同时完成迟到的初始化）。
+    if not hasattr(_iw, "hps"):
+        try:
+            next(_iw.change_sovits_weights(os.environ.get("sovits_path", "")))
+        except Exception as _init_exc:
+            _obs("worker.init_failed", error=str(_init_exc)[:200],
+                 tb=__import__("traceback").format_exc()[-800:])
+            sys.stderr.write(f"[worker] SoVITS 权重初始化失败: {_init_exc}\n")
+    _obs("worker.hps_check", has_hps=hasattr(_iw, "hps"))
+    get_tts_wav = _iw.get_tts_wav
 
     # 参考音频路径
     ref_path = ref_wav if os.path.isfile(ref_wav) else ""
@@ -77,14 +113,15 @@ def synthesize(gs_path: str, text: str, ref_wav: str, output_path: str,
 
     text_lang = _detect_language(text)
 
-    # v3/v4 的 S2（Diffusion）不支持 ref_free，必须提供参考音频文本
+    # v3/v4 的 S2（Diffusion）不支持 ref_free；v2ProPlus 微调模型同样要求
+    # 参考音频与 prompt_text 成对绑定，否则音色还原度与咬字会显著下降。
     version = os.environ.get("GPT_SOVITS_VERSION", "").strip()
-    is_v3v4 = version in ("v3", "v4")
-    prompt_text = ref_text.strip() if is_v3v4 else ""
-    if is_v3v4 and not prompt_text:
+    needs_ref_text = version in ("v3", "v4", "v2ProPlus")
+    prompt_text = ref_text.strip() if needs_ref_text else ""
+    if needs_ref_text and not prompt_text:
         prompt_text = "你好，我是莲心。"
         sys.stderr.write(
-            "[worker] 警告：v3/v4 需要参考音频文本（ref_wavs/config.json 的 text 字段），"
+            f"[worker] 警告：{version} 需要参考音频文本（ref_wavs/config.json 的 text 字段），"
             "未配置时使用默认文本，音色相似度可能下降。\n"
         )
 
@@ -98,7 +135,7 @@ def synthesize(gs_path: str, text: str, ref_wav: str, output_path: str,
         "top_k": top_k,
         "top_p": top_p,
         "temperature": temperature,
-        "ref_free": not is_v3v4,
+        "ref_free": not needs_ref_text,
         "speed": speed,
         "if_freeze": False,
         "inp_refs": None,
@@ -107,6 +144,8 @@ def synthesize(gs_path: str, text: str, ref_wav: str, output_path: str,
         "pause_second": pause_second,
     }
 
+    _obs("worker.request_start", text_len=len(text), ref_wav=os.path.basename(str(ref_wav or "")),
+         ref_free=params.get("ref_free"))
     gen = get_tts_wav(**params)
     saved = False
     for item in gen:
@@ -118,8 +157,10 @@ def synthesize(gs_path: str, text: str, ref_wav: str, output_path: str,
             saved = True
 
     if saved:
+        _obs("worker.ok", text_len=len(text))
         return {"success": True, "output": output_path}
     else:
+        _obs("worker.no_audio", text_len=len(text))
         return {"success": False, "error": "GPT-SoVITS 未生成音频"}
 
 
@@ -207,6 +248,8 @@ def main():
                             ref_lang=req.get("ref_lang", "中文"),
                         )
             except Exception as e:
+                _obs("worker.exception", error=str(e)[:200],
+                     text_len=len(str(req.get("text") or "")))
                 result = {"success": False, "error": str(e)}
             print(json.dumps(result), flush=True)
     else:

@@ -19,51 +19,202 @@
   "ref_wavs": {
     "助手.wav": {
       "text": "仮説としてはね、できれば客観的データが欲しいところだけど、それはさすがに無理だし。",
-      "lang": "日文"
+      "lang": "日文",
+      "mood": "legacy_disabled"
     },
     "助手2.wav": {
       "text": "諸生術にはたけてるのよ。甘く見ないで。",
-      "lang": "日文"
+      "lang": "日文",
+      "mood": "legacy_disabled"
     },
     "收音机.wav": {
       "text": "We have our backs to the past, our feet in the present, and lead people to the future. What a wonderful story.",
-      "lang": "英文"
+      "lang": "英文",
+      "mood": "legacy_disabled"
     },
     "森林主播.wav": {
       "text": "你醒了再睡会儿吧，我会轻一点的。",
-      "lang": "中文"
+      "lang": "中文",
+      "mood": "legacy_disabled"
     },
     "森林主播无缝8秒.wav": {
       "text": "你醒了再睡会儿吧，我会轻一点的你醒了再睡会儿吧，我会轻一点的。你醒了再睡会儿吧，我会轻一点的，你醒了再睡会儿吧，我会轻一点的。",
-      "lang": "中文"
+      "lang": "中文",
+      "mood": "legacy_disabled"
     },
     "槲寄生.wav": {
       "text": "The green eyes are inherited for my mother, although I did not grow into a lady of the upper class, as she wished, I thank my mother for everything she left.",
-      "lang": "英文"
+      "lang": "英文",
+      "mood": "legacy_disabled"
     },
     "温.wav": {
       "text": "You're such a brilliant young lady. Would you mind being my apprentice? Are you allergic to seafood?",
-      "lang": "英文"
+      "lang": "英文",
+      "mood": "legacy_disabled"
     },
     "牙仙.wav": {
       "text": "The soil has become crumbly, suitable for a plantation, conducive for the dry body to regenerate.",
-      "lang": "英文"
+      "lang": "英文",
+      "mood": "legacy_disabled"
     },
     "莲心声线.wav": {
       "text": "姜太公都掉了好几年，这才钓半天，吊不上来，也在情理之中绝对不是人的问题。",
-      "lang": "中文"
+      "lang": "中文",
+      "mood": "legacy_disabled"
     },
     "霓虹歌姬.wav": {
       "text": "そして 今夜、俺 は お前 を ねじ ふせ て やる の が。",
-      "lang": "日文"
+      "lang": "日文",
+      "mood": "legacy_disabled"
     },
     "露西.wav": {
       "text": "A hand operated spinning wheel half drenched in water. This indicates a low level of technological development here.",
-      "lang": "英文"
+      "lang": "英文",
+      "mood": "legacy_disabled"
     },
     "森林主播8秒尾部静音.wav": {
       "text": "你醒了再睡会儿吧，我会轻一点的你醒了再睡会儿吧，我会轻一点的，你醒了再睡会儿吧，我会轻一点的。",
+      "lang": "中文",
+      "mood": "legacy_disabled"
+    },
+    "tyg_serious_script41_L0682.wav": {
+      "mood": "long",
+      "text": "气也撒了，如果你还不收敛，给在场辛苦的工作人员增添麻烦，丢人现眼的，也只有你自己了。",
+      "lang": "中文",
+      "label": "[唐语歌·长句] 主线最终版。适合长台词、严肃说明、压住情绪的表达",
+      "voice": "tangyuge"
+    },
+    "tyg_morning_script43_L0993.wav": {
+      "mood": "casual",
+      "text": "曦铭？这么早就来学校了呀。",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合早安、问候和短句寒暄，优先改善“早”等短句咬",
+      "voice": "tangyuge"
+    },
+    "tyg_neutral_polite_script1_L0824.wav": {
+      "mood": "casual",
+      "text": "何同学好，当然可以呀，只要我知道的，我会言无不尽。",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合普通说明、礼貌回答和平稳叙述。",
+      "voice": "tangyuge"
+    },
+    "tyg_soft_daily_script22_L0687.wav": {
+      "mood": "casual",
+      "text": "你先随意转转，柜台还有咖啡出售，我先去帮奶奶做最后的准备。",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合日常、温柔、低压交流。",
+      "voice": "tangyuge"
+    },
+    "tyg_question_clear_script34_L0420.wav": {
+      "mood": "casual",
+      "text": "我还没来得及详细问，他是不是生病了？",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合疑问句、关切式发问和自然上扬尾音。",
+      "voice": "tangyuge"
+    },
+    "tyg_question_firm_script33_L0206.wav": {
+      "mood": "tsundere",
+      "text": "所以，你是要让龙主席看到你的这份论述稿？",
+      "lang": "中文",
+      "label": "[唐语歌·傲娇/坚定] 适合带判断感、质询感的疑问句。",
+      "voice": "tangyuge"
+    },
+    "tyg_lively_daily_script1_L0902.wav": {
+      "mood": "casual",
+      "text": "我记得食堂饮料店的小蛋糕很好吃，在哪儿来着？",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合轻快、日常、有一点活泼感的短句。",
+      "voice": "tangyuge"
+    },
+    "tyg_casual_invite_script21_L0080.wav": {
+      "mood": "casual",
+      "text": "宣讲结束了，坐了这么久，要不要一起出去走走？",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合熟人邀请、轻松交流和亲近感短句。",
+      "voice": "tangyuge"
+    },
+    "tyg_narration_calm_script1_L0869.wav": {
+      "mood": "long",
+      "text": "老四呀，他依旧在村子里过着恬淡平静的耕耘生活。",
+      "lang": "中文",
+      "label": "[唐语歌·长句] 适合叙述、旁白、说明性长句和较平缓的讲述。",
+      "voice": "tangyuge"
+    },
+    "tyg_apology_script32_L0085.wav": {
+      "mood": "tsundere",
+      "text": "……谢谢，是我太不小心了。",
+      "lang": "中文",
+      "label": "[唐语歌·傲娇/坚定] 适合道歉、克制、礼貌退让和低冲突短句。",
+      "voice": "tangyuge"
+    },
+    "tyg_bright_fireworks_script22_L0948.wav": {
+      "mood": "romantic",
+      "text": "那么，关于烟火大会的实现计划，就重新启动吧。",
+      "lang": "中文",
+      "label": "[唐语歌·温柔/积极] 适合偏明亮、带期待感和目标感的句子。",
+      "voice": "tangyuge"
+    },
+    "tyg_exclaim_script32_L0066.wav": {
+      "mood": "romantic",
+      "text": "就是这个！读起来十分可爱呢！",
+      "lang": "中文",
+      "label": "[唐语歌·温柔/积极] 适合惊讶、感叹、带明显情绪起伏的短句。",
+      "voice": "tangyuge"
+    },
+    "tyg_intimate_reassure_script41_L0688.wav": {
+      "mood": "romantic",
+      "text": "亲爱的，已经没事了，不去理她就好。",
+      "lang": "中文",
+      "label": "[唐语歌·温柔/积极] 适合亲密安抚、哄劝、低压陪伴感句子。",
+      "voice": "tangyuge"
+    },
+    "tyg_command_gentle_script43_L0650.wav": {
+      "mood": "tsundere",
+      "text": "你小点声，别让老师听见啦。",
+      "lang": "中文",
+      "label": "[唐语歌·傲娇/坚定] 适合提醒、劝阻、轻命令和压低声量的句子。",
+      "voice": "tangyuge"
+    },
+    "tyg_food_daily_script43_L0998.wav": {
+      "mood": "casual",
+      "text": "喏，给你带的早餐，快趁热吃吧。",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合早餐、食堂、便当和生活照料感句子。",
+      "voice": "tangyuge"
+    },
+    "tyg_romantic_soft_script34_L0448.wav": {
+      "mood": "romantic",
+      "text": "可以吗亲爱的？会不会占用你太多时间了？",
+      "lang": "中文",
+      "label": "[唐语歌·温柔/积极] 适合偏恋爱向、含蓄亲密、带一点试探感的句子。",
+      "voice": "tangyuge"
+    },
+    "tyg_cafeteria_ordering_script1_L0930.wav": {
+      "mood": "casual",
+      "text": "您好，我想要一份草莓小蛋糕，再来一杯奶茶。",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合点单、食堂、饮品甜点和带礼貌感的生活场景。",
+      "voice": "tangyuge"
+    },
+    "tyg_high_brightness_exclaim_script31_L0541.wav": {
+      "mood": "romantic",
+      "text": "那太好了，能帮到你我就很开心。",
+      "lang": "中文",
+      "label": "[唐语歌·温柔/积极] 适合更明亮、更开心、更轻扬的积极短句。",
+      "voice": "tangyuge"
+    },
+    "tyg_low_energy_discussion_script22_L0493.wav": {
+      "mood": "casual",
+      "text": "所以即使在知道之前答应，也绝对没关系的。",
+      "lang": "中文",
+      "label": "[唐语歌·日常] 适合低能量讨论、克制解释、舒缓安抚式说明。",
+      "voice": "tangyuge"
+    },
+    "清冷姐姐音.wav": {
+      "mood": "legacy_disabled",
+      "text": "",
       "lang": "中文"
     }
-  }
+  },
+  "_唐语歌说明": "当前使用唐语歌 v2ProPlus 模型，仅 tyg_ 前缀参考音频可用；其余旧声线已标记 legacy_disabled 避免误选。"
 }

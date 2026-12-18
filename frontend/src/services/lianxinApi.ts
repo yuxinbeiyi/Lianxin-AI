@@ -901,6 +901,13 @@ export const lianxinApi = {
   capabilityUsage: (days: number | null) => request<CapabilityUsageState>("/capability-panel/usage", { method: "POST", body: JSON.stringify({ days }) }),
   inspectCapabilityPlugin: (source: string) => request<CapabilityPluginInfo>("/capability-panel/inspect", { method: "POST", body: JSON.stringify({ source }) }),
   capabilityBrowserLog: () => request<{ items: Array<Record<string, string>> }>("/capability-panel/browser-log"),
+  // 临时诊断埋点：前端事件镜像到 logs/tts_obs.log；失败时静默，绝不影响语音链路。
+  reportObs: (event: string, fields: Record<string, string | number | boolean> = {}) =>
+    fetch(`${API_ROOT}/_obs/log`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event, ...fields }),
+    }).then(() => undefined).catch(() => undefined),
   speak: (text: string, generation?: number) => request<{ speaking: boolean }>("/tts/speak", { method: "POST", body: JSON.stringify({ text, generation }) }),
   prepareSpeech: (text: string, generation: number) => request<{ prepared: boolean; id?: string; unavailable?: boolean; muted?: boolean; cancelled?: boolean }>("/tts/prepare", { method: "POST", body: JSON.stringify({ text, generation }) }),
   playPreparedSpeech: (id: string) => request<{ played: boolean; cancelled?: boolean }>("/tts/play-prepared", { method: "POST", body: JSON.stringify({ id }) }),
