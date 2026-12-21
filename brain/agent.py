@@ -1626,10 +1626,10 @@ class AgentCore:
     def _get_lunar_info(self, dt: datetime) -> str:
         """获取农历日期信息。"""
         try:
-            from zhdate import ZhDate
-            lunar = ZhDate.from_datetime(dt)
-            month_str = f"闰{lunar.lunar_month}月" if lunar.is_leap else f"{lunar.lunar_month}月"
-            return f"{lunar.lunar_year}年{month_str}{lunar.lunar_day}日"
+            from lunar_lite import solar_to_lunar
+            lunar = solar_to_lunar(dt)
+            month_str = f"闰{lunar.month}月" if lunar.is_leap_month else f"{lunar.month}月"
+            return f"{lunar.year}年{month_str}{lunar.day}日"
         except ImportError:
             return ""
         except Exception:
