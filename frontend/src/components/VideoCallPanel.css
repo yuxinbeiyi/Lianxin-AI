@@ -1,0 +1,85 @@
+.call-layout {
+  display:flex; width:min(1190px,96vw); height:min(760px,94vh); gap:10px;
+  color:#f6f3f5; font-size:14px; line-height:1.55;
+}
+.call-layout .video-call-legacy { flex:1; min-width:0; height:100%; }
+.call-layout .video-call-legacy-controls { gap:8px; padding:12px; }
+.call-layout .video-call-subtitle { max-height:22%; overflow:auto; overflow-wrap:anywhere; }
+.call-chat {
+  display:flex; flex-direction:column; gap:14px; padding:20px; width:32%;
+  background:#211e25; border:1px solid #ffffff24; border-radius:14px;
+}
+.call-chat strong { font-size:18px; }
+.call-chat [role=status], .call-chat label, .call-chat details { font-size:13px; color:#decbd6; }
+.call-chat details { max-height:18%; overflow:auto; overflow-wrap:anywhere; }
+.call-chat summary, .call-chat button { cursor:pointer; }
+.call-chat [role=log] { flex:1; min-height:0; overflow:auto; padding-right:4px; }
+.call-chat p {
+  margin:0 0 14px; padding:10px 14px; width:fit-content; max-width:92%;
+  background:#35313b; border-radius:4px 15px 15px; white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.call-chat .mine { margin-left:auto; background:#604355; border-radius:15px 4px 15px 15px; }
+.call-chat form { display:flex; gap:8px; align-items:end; }
+.call-chat textarea {
+  flex:1; resize:none; background:#151319; border:1px solid #ffffff30; color:white;
+  font:inherit; min-width:0; padding:9px; border-radius:10px;
+}
+.call-chat button { padding:9px 12px; border:0; border-radius:10px; background:#eac2d6; color:#302431; }
+.call-chat button:disabled { opacity:.5; cursor:default; }
+@media(max-width:850px) {
+  .call-layout { flex-direction:column; }
+  .call-layout .video-call-legacy { min-height:0; width:100%; }
+  .call-chat { height:43%; width:100%; padding:10px; gap:4px; }
+  .call-layout .video-call-user { width:114px; top:8px; right:8px; }
+  .call-layout .video-call-camera-preview,.call-layout .video-call-user-image { height:76px; }
+  .call-layout .video-call-legacy-controls { padding:5px; gap:3px; }
+  .call-layout .video-call-legacy-controls button { width:auto; flex:1; height:48px; font-size:11px; padding:1px; }
+}
+
+.call-avatar { position:absolute; inset:0; background:radial-gradient(ellipse at center,#66525f,#241e2a); }
+.call-avatar iframe { width:100%; height:100%; border:0; pointer-events:none; }
+.call-avatar span { position:absolute; top:50%; left:40%; }
+.call-layout .video-call-top button { background:#231e2bcc; border:1px solid #ffffff33; color:white; padding:5px 10px; border-radius:8px; cursor:pointer; }
+.call-options { display:grid; gap:5px; }
+.call-layout .video-call-top strong { cursor:move; padding-bottom:6px; }
+.video-call-overlay.call-compact { padding:0; }
+.call-compact .call-layout { width:100vw; height:100vh; }
+.call-compact .video-call-legacy { border-radius:0; }
+@media(max-height:680px) {
+  .call-chat { gap:5px; padding:10px; overflow:auto; }
+  .call-chat [role=log] { min-height:65px; }
+}
+
+.call-dial {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  background: radial-gradient(ellipse at center, #703d5c66, transparent 70%);
+}
+.call-dial img { width: clamp(76px, 14vh, 140px); aspect-ratio: 1; object-fit: cover; object-position: center 25%; border-radius: 50%; box-shadow: 0 0 0 6px #ffffff12; }
+.call-dial strong { font-size: 22px; }
+.call-dial span { display: flex; align-items: center; gap: 8px; color: #ffd2df; }
+.call-dial button { border: 0; border-radius: 22px; padding: 10px 20px; background: #ffd2df; color: #442336; cursor: pointer; }
+
+.dial-rings { position:relative; margin:16px; }
+.dial-rings img { display:block; }
+.dial-rings::before,.dial-rings::after {
+  content:""; position:absolute; inset:-6px; border-radius:50%; border:1px solid #ffbddc88;
+  animation:dial-ripple 3.6s ease-out infinite;
+}
+.dial-rings::after { animation-delay:-1.8s; }
+@keyframes dial-ripple { to { transform:scale(1.55); opacity:0; } }
+.call-dial time { font-variant-numeric:tabular-nums; color:#e6c3d4; font-size:13px; }
+.dial-progress { width:min(278px,80vw); padding:10px 16px; border:1px solid #ffffff21; border-radius:16px; background:#ffffff08; }
+.dial-progress div { display:flex; align-items:center; gap:8px; padding:5px 0; font-size:13px; color:#f7c9dd; }
+.dial-progress b { margin-left:auto; color:#fff4fa; font-weight:400; }
+.call-dial small { color:#d5bfce; max-width:260px; text-align:center; }
+@media(prefers-reduced-motion:reduce) { .dial-rings::before,.dial-rings::after { animation:none; } }
+@media(max-height:570px), (max-width:680px) {
+  .call-dial { gap:5px; align-content:end; padding-bottom:12px; }
+  .call-dial .dial-rings,.call-dial strong,.call-dial small { display:none; }
+  .dial-progress { padding:4px 12px; }
+}

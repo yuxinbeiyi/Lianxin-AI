@@ -778,6 +778,11 @@ class AgentCore:
             stream = self._active_stream
         if stream is None:
             return
+        # Capture this stream before dispatch: a redial may already own the next one.
+        threading.Thread(target=self._close_stream, args=(stream,), daemon=True).start()
+
+    @staticmethod
+    def _close_stream(stream):
         candidates = [stream]
         completion_stream = getattr(stream, "completion_stream", None)
         if completion_stream is not None:
@@ -902,7 +907,7 @@ class AgentCore:
             on_tool_enable_request=None,
             on_browser_confirmation=None,
             request_metadata: dict | None = None,
-            hidden_context: str = "") -> str:
+            hidden_context: str = "", call_sid: str = "", call_focused: bool = False) -> str:
         """
         处理用户消息并返回 AI 回复。
 
@@ -925,6 +930,8 @@ class AgentCore:
         # AgentCore 会在桌面端跨请求复用。中途插话的“停止”只应作用于
         # 当前请求，不能把取消事件带到下一轮对话。
         self._cancel_event.clear()
+        if response_guard is not None and not response_guard():
+            return ""
         self._last_execution_notice = None
         request_context = parse_request_context(user_message)
         active_request_text = request_context.routing_text
@@ -943,6 +950,11 @@ class AgentCore:
         self._prepared_document_context = ""
         # 系统观察类注入只存在于本轮请求的 System 消息，绝不写入 user_message。
         self._hidden_context = str(hidden_context or "").strip()
+        self._call_sid = call_sid
+        self._call_focused = call_focused
+        from brain.request_tool_policy import call_screen_requested
+        self._block_call_screen = bool(self._call_sid and forced_tool != "capture_desktop"
+                                       and not call_screen_requested(active_request_text))
         try:
             from brain.workflow import get_workflow_store
 
@@ -1163,6 +1175,8 @@ class AgentCore:
             raise
         finally:
             self._hidden_context = ""
+            self._call_sid = ""
+            self._block_call_screen = False
             try:
                 from brain.memory_activation_debug import finish_activation_debug
                 finish_activation_debug(self, failed=_activation_loop_failed)
@@ -2175,6 +2189,8 @@ class AgentCore:
                 decision_observation=_decision_camera,
                 camera_consent=_camera_consent,
             )
+            if name == "capture_desktop" and getattr(self, "_block_call_screen", False):
+                allowed, denial = False, "本次通话没有明确要求查看桌面，禁止截屏。"
             if not allowed:
                 event = {"name": name, "args": args, "result": denial,
                          "is_error": True, "authorized": False}
@@ -2417,9 +2433,11 @@ class AgentCore:
         import time as _perf_time
         def _run_one_impl(item: dict):
             """执行单个工具调用（在 worker 线程内）。"""
+            decision_camera, camera_consent = self._camera_policy_flags()
             _set_ctx(self._session_id, self._history_mgr, self._model,
                      request_text=getattr(self, "_current_request_text", ""),
-                     forced_tool=getattr(self, "_manual_forced_tool", None))
+                     forced_tool=getattr(self, "_manual_forced_tool", None),
+                     camera_authorized=decision_camera or camera_consent)
             name, args = item["name"], item["args"]
             reread_targets = tuple(getattr(self, "_web_reread_target_urls", ()) or ())
             if name.startswith("fetch_webpage") and reread_targets:
@@ -2480,7 +2498,13 @@ class AgentCore:
                         "forced" if name == getattr(self, "_manual_forced_tool", None) else
                         "preferred" if name == getattr(self, "_manual_preferred_tool", None) else "auto"
                     )
-                    result = _exec(name, args, invocation_mode=invocation_mode)
+                    if self._cancel_event.is_set():
+                        raise RuntimeError("本轮已取消，跳过工具调用")
+                    if (name in ("look_at_camera", "capture_from_camera") and invocation_mode == "auto"
+                            and "【视频通话】" in getattr(self, "_hidden_context", "")):
+                        result = "请依据本轮视频通话观察回答，不要重复拍照。"
+                    else:
+                        result = _exec(name, args, invocation_mode=invocation_mode)
 
                 from brain.tool_semantics import is_navigation_tool
                 if is_navigation_tool(name) and not is_error:
@@ -2774,6 +2798,7 @@ class AgentCore:
         with self._active_stream_lock:
             self._active_stream = response
 
+        stream_started = time.monotonic()
         full_content = ""
         full_reasoning = ""
         tool_parts: dict[int, dict] = {}  # index → {id, name, arguments}
@@ -2856,6 +2881,8 @@ class AgentCore:
                     if delta.content is not None:
                         visible = _visible_chunk(delta.content)
                         if visible:
+                            if not full_content and any(tag in getattr(self, "_hidden_context", "") for tag in ("【视频通话】", "【语音通话】")):
+                                print(f"[通话耗时] 流开始至首字={time.monotonic()-stream_started:.2f}s")
                             full_content += visible
                             if on_chunk:
                                 on_chunk(full_content)
@@ -2908,7 +2935,6 @@ class AgentCore:
                     break
                 retry_count += 1
                 if retry_count <= max_retries and (full_content or has_tool_calls):
-                    import time
                     print(f"[流中断] 重试 {retry_count}/{max_retries}: {e}", flush=True)
                     time.sleep(1.0 * retry_count)
                     continue
@@ -2924,7 +2950,7 @@ class AgentCore:
 
         with self._active_stream_lock:
             self._active_stream = None
-        if cancelled:
+        if cancelled or self._cancel_event.is_set():
             print("[流取消] 收到取消信号，丢弃本轮剩余输出", flush=True)
             return "", full_reasoning or None, None, "cancelled"
         if has_tool_calls and not tool_parts:
@@ -4599,6 +4625,19 @@ class AgentCore:
 
         # ── 决策模型递来的观察工具：注入工具集 + 软提示，执行权仍在主模型 ──
         _decision_observation = getattr(self, "_decision_observation", None)
+        if getattr(self, "_call_sid", "") and _decision_observation is not None:
+            if _decision_observation.kind == "camera" and not manual_forced_tool:
+                if (not disable_tools and getattr(self, "_owner_scope", True)
+                        and not {"capture_from_camera", "look_at_camera"}.issubset(runtime_disabled_names)
+                        and not self._cancel_event.is_set() and self._block_call_screen
+                        and not self._call_focused):
+                    from brain.video_call_vision import get_video_call_session
+                    evidence = get_video_call_session().decision_context(self._call_sid, self._current_request_text)
+                    messages.append({"role": "system", "content": "以本次针对性观察为准，忽略之前的通用描述。"+evidence,
+                                     "_module": "decision_observation"})
+                _decision_observation = None
+            elif _decision_observation.kind == "screen" and self._block_call_screen:
+                _decision_observation = None
         if _decision_observation is not None and not disable_tools:
             try:
                 from brain.decision_observation import ObservationPlan
@@ -4745,6 +4784,15 @@ class AgentCore:
                 all_tools, self._current_request_text, manual_forced_tool,
                 decision_observation=_decision_camera,
                 camera_consent=_camera_consent)
+            if getattr(self, "_block_call_screen", False):
+                all_tools = [t for t in all_tools if t.get("function", {}).get("name") != "capture_desktop"]
+            if (getattr(self, "_call_sid", "") and getattr(self, "_block_call_screen", False)
+                    and not manual_forced_tool and (getattr(self, "_call_focused", False)
+                    or getattr(getattr(self, "_decision_observation", None), "kind", "") == "camera")):
+                all_tools = []
+            if "【视频通话】" in getattr(self, "_hidden_context", "") and not manual_forced_tool:
+                all_tools = [t for t in all_tools if t.get("function", {}).get("name")
+                             not in ("look_at_camera", "capture_from_camera")]
             for message in messages:
                 if message.get("_module") == "time":
                     message.update(self._build_realtime_message())
@@ -4819,7 +4867,14 @@ class AgentCore:
                 }
                 if all_tools:
                     completion_kwargs["tool_choice"] = tool_choice
+                realtime = any(tag in getattr(self, "_hidden_context", "") for tag in ("【视频通话】", "【语音通话】"))
+                if realtime:
+                    completion_kwargs.update(timeout=25, num_retries=0)
+                if self._cancel_event.is_set():
+                    return self._execution_notice("request_cancelled", "已停止本次回复。", state="cancelled", fallback="（任务已被取消）")
                 stream = self._complete_chat(completion_kwargs)
+                if realtime:
+                    print(f"[通话耗时] 第{iteration}轮 建流={time.time()-_api_start:.2f}s")
                 content, reasoning, stream_tool_calls, finish = self._collect_stream(
                     # 主回复的流式 token 只用于界面正文输出，不复用插话进度
                     # 信号；否则每个累计片段都会被当成一条新的“插话回复”。
@@ -5397,6 +5452,8 @@ class AgentCore:
                 if reasoning:
                     fake_msg["reasoning_content"] = reasoning
 
+                if self._cancel_event.is_set():
+                    return self._execution_notice("request_cancelled", "已停止本次回复。", state="cancelled", fallback="（任务已被取消）")
                 messages.append(fake_msg)
                 self._execute_tool_calls_parallel(
                     fake_tool_calls,

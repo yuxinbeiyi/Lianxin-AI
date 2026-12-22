@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 from openai import OpenAI
 
 from config import get_siliconflow_config
@@ -49,21 +50,10 @@ def _resolve_backend(cfg: dict):
         if not model:
             return None, None, None, provider, False, "未配置 Ollama 视觉模型名"
 
-        # 显存参数按配置生效：模型未驻留，或驻留实例的上下文与配置不符时，
-        # 用原生 API 的 options 重新加载（OpenAI 兼容端点无法传 num_ctx）。
-        expected_ctx, _ = ollama_local.vision_options(cfg)
-        expected_ctx = expected_ctx["num_ctx"]
-        actual_ctx = (state.get("vramActual") or {}).get("contextLength") or 0
-        if not state.get("modelLoaded") or actual_ctx != expected_ctx:
-            print(
-                f"[视觉] 按显存配置加载模型：num_ctx={expected_ctx}，"
-                f"当前驻留上下文={actual_ctx or '无'}",
-                flush=True,
-            )
-            state = ollama_local.warmup(cfg, force=bool(state.get("modelLoaded")))
+        if not state.get("modelLoaded"):
+            state = ollama_local.warmup(cfg)
             if state.get("status") == "warmup_failed":
-                print(f"[视觉] 模型加载失败：{state.get('warmup')}", flush=True)
-
+                return None, None, None, provider, False, "本地视觉模型加载失败"
         return (
             ollama_local.endpoint(cfg), model, "ollama", provider,
             bool(cfg.get("ollama_fallback_to_api", True)), "",
@@ -77,7 +67,7 @@ def _resolve_backend(cfg: dict):
     )
 
 
-def _chat_once(client, model: str, data_url: str, prompt: str) -> str:
+def _chat_once(client, model: str, data_url: str, prompt: str, *, realtime=False, local=False) -> str:
     response = client.chat.completions.create(
         model=model,
         messages=[
@@ -89,18 +79,20 @@ def _chat_once(client, model: str, data_url: str, prompt: str) -> str:
                 ],
             }
         ],
-        max_tokens=2048,
-        timeout=VISION_TIMEOUT,
+        max_tokens=(72 if local else 128) if realtime else 2048,
+        extra_body={"think": False} if realtime and local else None,
+        timeout=12.0 if realtime else VISION_TIMEOUT,
     )
     return (response.choices[0].message.content or "").strip()
 
 
-def describe_image(image_path: str, prompt: str = "请详细描述这张图片里的内容。") -> str:
+def describe_image(image_path: str, prompt: str = "请详细描述这张图片里的内容。", *, realtime=False) -> str:
     """分析图片内容并返回自然语言描述。
 
     失败时返回以"图片理解失败："开头的原因文本，且一定打印日志。
     历史上失败被静默吞成空串，导致莲心"看不到画面却照常评论"且日志无迹可查。
     """
+    request_started = time.monotonic()
     cfg = get_siliconflow_config()
     base, model, key, provider, fallback, error = _resolve_backend(cfg)
     if error:
@@ -110,7 +102,7 @@ def describe_image(image_path: str, prompt: str = "请详细描述这张图片�
         return _fail(f"图片不存在或不可读：{image_path}")
 
     try:
-        data_url = _encode_image_to_data_url(image_path)
+        data_url = _encode_image_to_data_url(image_path, 640 if realtime and provider == "ollama" else 1024)
     except Exception as e:
         return _fail(f"无法读取图片（{type(e).__name__}: {e}）")
 
@@ -118,55 +110,41 @@ def describe_image(image_path: str, prompt: str = "请详细描述这张图片�
     if blocked:
         return _fail(blocked)
 
-    client = OpenAI(api_key=key, base_url=base, max_retries=VISION_MAX_RETRIES)
-    last_error = ""
-    for attempt in range(1, VISION_ATTEMPTS + 1):
-        started = time.monotonic()
-        try:
-            content = _chat_once(client, model, data_url, prompt)
-            elapsed = time.monotonic() - started
-            if not content:
-                last_error = f"{model} 返回了空内容"
-                print(
-                    f"[视觉] 第 {attempt}/{VISION_ATTEMPTS} 次返回空内容（{elapsed:.1f}s）",
-                    flush=True,
-                )
-            else:
-                print(
-                    f"[视觉] 识图完成（{provider}/{model}）{elapsed:.1f}s: "
-                    f"{content[:200]}{'…' if len(content) > 200 else ''}",
-                    flush=True,
-                )
-                _record_success()
-                return content
-        except Exception as e:
-            last_error = f"{type(e).__name__}: {e}"
-            print(
-                f"[视觉] 第 {attempt}/{VISION_ATTEMPTS} 次调用失败"
-                f"（{time.monotonic() - started:.1f}s）: {last_error}",
-                flush=True,
-            )
-        if attempt < VISION_ATTEMPTS:
-            time.sleep(1.5)
-
-    # 本地视觉失败时可回退云端；云端 Key/模型未配置则跳过。
-    if fallback and cfg.get("api_key"):
-        cloud_base = str(cfg.get("base_url") or "").strip()
-        cloud_model = str(cfg.get("vision_model") or "").strip()
-        if cloud_base and cloud_model:
+    options = {}
+    if provider == "ollama":
+        options["http_client"] = httpx.Client(trust_env=False)
+    with OpenAI(api_key=key, base_url=base, max_retries=VISION_MAX_RETRIES, **options) as client:
+        last_error = ""
+        attempts = 1 if realtime else VISION_ATTEMPTS
+        for attempt in range(1, attempts + 1):
+            started = time.monotonic()
             try:
-                cloud_client = OpenAI(
-                    api_key=str(cfg["api_key"]), base_url=cloud_base,
-                    max_retries=VISION_MAX_RETRIES,
-                )
-                cloud_text = _chat_once(cloud_client, cloud_model, data_url, prompt)
-                if cloud_text:
-                    print(f"[视觉] 本地失败，已回退云端视觉完成识图（{cloud_model}）", flush=True)
+                content = _chat_once(client, model, data_url, prompt, realtime=realtime, local=provider == "ollama")
+                elapsed = time.monotonic() - started
+                if not content:
+                    last_error = f"{model} 返回了空内容"
+                    print(
+                        f"[视觉] 第 {attempt}/{VISION_ATTEMPTS} 次返回空内容（{elapsed:.1f}s）",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"[视觉] 识图完成（{provider}/{model}）{elapsed:.1f}s 总耗时={time.monotonic()-request_started:.1f}s: "
+                        f"{content[:200]}{'…' if len(content) > 200 else ''}",
+                        flush=True,
+                    )
                     _record_success()
-                    return cloud_text
-                last_error = f"{last_error}；云端回退返回空内容"
+                    return content
             except Exception as e:
-                last_error = f"{last_error}；云端回退失败：{type(e).__name__}: {e}"
+                last_error = f"{type(e).__name__}: {e}"
+                print(
+                    f"[视觉] 第 {attempt}/{VISION_ATTEMPTS} 次调用失败"
+                    f"（{time.monotonic() - started:.1f}s）: {last_error}",
+                    flush=True,
+                )
+            if attempt < attempts:
+                time.sleep(1.5)
+
     _record_failure()
     return _fail(last_error or "未知错误")
 
@@ -232,7 +210,7 @@ def _fail(reason: str) -> str:
     return f"图片理解失败：{reason}"
 
 
-def _encode_image_to_data_url(image_path: str) -> str:
+def _encode_image_to_data_url(image_path: str, limit=1024) -> str:
     """读取图片、压缩到合理尺寸、转为 base64 data URL。"""
     from io import BytesIO
 
@@ -246,8 +224,8 @@ def _encode_image_to_data_url(image_path: str) -> str:
     mime = f"image/{fmt.lower()}"
 
     longest = max(img.size)
-    if longest > 1024:
-        ratio = 1024 / longest
+    if longest > limit:
+        ratio = limit / longest
         new_size = (int(img.size[0] * ratio), int(img.size[1] * ratio))
         img = img.resize(new_size, Image.LANCZOS)
 

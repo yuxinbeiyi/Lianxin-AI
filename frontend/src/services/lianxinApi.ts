@@ -78,6 +78,7 @@ export type ApiMessage = {
   executionGoalProgress?: ExecutionGoalProgress | null;
 };
 export type ChatStreamEvent = {
+  streamId?: string;
   type: "started" | "image_analysis_started" | "image_analysis_result" | "file_attachment_saved" | "stream_round_start" | "tool_round_start" | "tool_call" | "tool_result" | "delta" | "completed" | "error";
   round?: number;
   name?: string;
@@ -748,7 +749,7 @@ export const lianxinApi = {
   executionNotices: (after: number, sessionId?: number) => request<{ items: ExecutionNotice[]; latest: number }>(`/execution-status/events?after=${after}${sessionId ? `&sessionId=${sessionId}` : ""}`),
   status: () => request<{ online: boolean; sessionId: number; busy: boolean; streamingOutput?: boolean; segmentedOutput?: boolean; petOpenRequest?: number }>("/app/status"),
   dataTideState: () => request<DataTideState>("/data-tide/state"),
-  cancelChat: () => request<{ cancelled: boolean }>("/chat/cancel", { method: "POST", body: "{}" }),
+  cancelChat: (streamId?: string) => request<{ cancelled: boolean }>("/chat/cancel", { method: "POST", body: JSON.stringify({ streamId }) }),
   sessions: (keyword = "") => request<{ items: Array<{ id: number; title?: string; updated_at?: string; summary?: string; is_pinned?: number }> }>(`/conversations${keyword ? `?q=${encodeURIComponent(keyword)}` : ""}`),
   messages: (id: number, after = 0) => request<{ items: ApiMessage[] }>(`/conversations/${id}/messages${after ? `?after=${after}` : ""}`),
   newSession: () => request<{ id: number }>("/conversations", { method: "POST", body: "{}" }),
@@ -785,12 +786,15 @@ export const lianxinApi = {
   musicSpaceSettings: () => request<{ wallpapers: Array<{ id: string; name: string; url: string }>; settings: { wallpaper: string; wallpaper_opacity: number; content_mask_opacity: number; fit: string } }>("/music/space-settings"),
   saveMusicSpaceSettings: (payload: { wallpaper: string; wallpaper_opacity: number; content_mask_opacity: number; fit: string }) => request<Record<string, unknown>>("/music/space-settings", { method: "POST", body: JSON.stringify(payload) }),
   voiceStatus: () => request<{ active: boolean; state: string }>("/voice/status"),
-  startVoice: () => request<{ active: boolean; state: string }>("/voice/start", { method: "POST", body: "{}" }),
-  stopVoice: () => request<{ active: boolean; state: string }>("/voice/stop", { method: "POST", body: "{}" }),
-  setVoiceMic: (muted: boolean) => request<{ active: boolean; muted: boolean }>("/voice/mic", { method: "POST", body: JSON.stringify({ muted }) }),
+  startVoice: (headphones?: boolean) => request<{ active: boolean; state: string }>("/voice/start", { signal: AbortSignal.timeout(15000), method: "POST", body: JSON.stringify({ headphones }) }),
+  stopVoice: () => request<{ active: boolean; state: string }>("/voice/stop", { signal: AbortSignal.timeout(15000), method: "POST", body: "{}" }),
+  setCallSpeaker: (enabled: boolean) => request<{ enabled: boolean }>("/video-call/speaker", { signal: AbortSignal.timeout(15000), method: "POST", body: JSON.stringify({ enabled }) }),
+  setVoiceMic: (muted: boolean, headphones?: boolean) => request<{ active: boolean; muted: boolean }>("/voice/mic", { signal: AbortSignal.timeout(15000), method: "POST", body: JSON.stringify({ muted, headphones }) }),
   sttStatus: () => request<{ ready: boolean; device?: string; reason?: string }>("/voice/stt/status"),
-  videoCallSession: () => request<{ sessionId: string; cameraOn: boolean; status: string; error?: string; latestObservation?: { id: string; text: string; ts: number; ageSeconds: number } | null }>("/video-call/session"),
-  startVideoCallCamera: () => request<{ sessionId: string; active: boolean }>("/video-call/camera/start", { method: "POST", body: "{}" }),
+  prepareCallVision: () => request<void>("/video-call/prepare", { method: "POST", body: "{}", signal: AbortSignal.timeout(5000) }),
+  finishCallVision: () => request<void>("/video-call/finish", { method: "POST", body: "{}", signal: AbortSignal.timeout(5000) }),
+  videoCallSession: () => request<{ modelState: string; waitingVoice?: boolean; waitingQuestion: boolean; sessionId: string; cameraOn: boolean; status: string; error?: string; latestObservation?: { id: string; text: string; ts: number; ageSeconds: number } | null }>("/video-call/session"),
+  startVideoCallCamera: (proactive?: boolean) => request<{ sessionId: string; active: boolean }>("/video-call/camera/start", { method: "POST", body: JSON.stringify({ proactive }) }),
   stopVideoCallCamera: () => request<{ active: boolean }>("/video-call/camera/stop", { method: "POST", body: "{}" }),
   uploadVideoCallFrame: (sessionId: string, image: string, capturedAt: number) => request<{ accepted: boolean; queued?: boolean; error?: string }>("/video-call/camera/frame", { method: "POST", body: JSON.stringify({ sessionId, image, capturedAt }) }),
   cameraState: () => request<{ cameraOn: boolean; owners: string[]; vision: Record<string, unknown> }>("/camera/state"),
@@ -806,7 +810,7 @@ export const lianxinApi = {
   runtimeStop: (scope: ExecutionScope, reason = "user") => request<{ ok: boolean; error?: string; stopped: boolean; state?: ExecutionTaskState }>("/runtime/stop", { method: "POST", body: JSON.stringify({ reason, ...scope }) }),
   runtimeApprove: (scope: ExecutionScope, requestId: string, decision: "accept" | "acceptForSession" | "decline" | "cancel" = "accept", remember = false) =>
     request<{ ok: boolean; decision?: string; error?: string }>("/runtime/approve", { method: "POST", body: JSON.stringify({ requestId, decision, remember, ...scope }) }),
-  voiceEvents: (after: number) => request<{ items: Array<{ id: number; type: string; state?: string; content?: string; error?: string; progress?: number | null; ts?: number; sessionId?: string }>; latest: number }>(`/voice/events?after=${after}`),
+  voiceEvents: (after: number) => request<{ voice: { active: boolean; stage?: string; ready: boolean; error: string; state: string }; items: Array<{ id: number; type: string; state?: string; content?: string; error?: string; progress?: number | null; ts?: number; sessionId?: string }>; latest: number }>(`/voice/events?after=${after}`, { signal: AbortSignal.timeout(10000) }),
   startVoiceInput: () => request<{ active: boolean }>("/voice/input/start", { method: "POST", body: "{}" }),
   stopVoiceInput: () => request<{ active: boolean }>("/voice/input/stop", { method: "POST", body: "{}" }),
   proactiveState: () => request<{ desktopEnabled: boolean; qqEnabled: boolean; frequency: number; minIntervalMinutes: number }>("/proactive/state"),
@@ -924,9 +928,9 @@ export const lianxinApi = {
   timeCapsule: (day = "") => request<{ day: any; timeline: any[]; today: string }>(`/time-capsule/state${day ? `?day=${encodeURIComponent(day)}` : ""}`),
   saveTimeCapsule: (day: string, content: string) => request<Record<string, unknown>>("/time-capsule/save", { method: "POST", body: JSON.stringify({ day, content }) }),
   sealTimeCapsule: (day: string, content: string) => request<Record<string, unknown>>("/time-capsule/seal", { method: "POST", body: JSON.stringify({ day, content }) }),
-  streamChat: async function* (message: string, attachments: Array<{ kind: "image" | "file"; fileName: string; dataUrl: string }> = [], selection: { forcedTool?: string; preferredTool?: string } = {}, quote?: { role: "user" | "assistant"; content: string }, requestMetadata?: ChatRequestMetadata) {
+  streamChat: async function* (message: string, attachments: Array<{ kind: "image" | "file"; fileName: string; dataUrl: string }> = [], selection: { forcedTool?: string; preferredTool?: string } = {}, quote?: { role: "user" | "assistant"; content: string }, requestMetadata?: ChatRequestMetadata, signal?: AbortSignal) {
     const metadata = requestMetadata?.force_memory_activation === true ? { force_memory_activation: true } : undefined;
-    const response = await fetch(`${API_ROOT}/chat/stream`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message, attachments, ...selection, quote, requestMetadata: metadata }) });
+    const response = await fetch(`${API_ROOT}/chat/stream`, { signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message, attachments, ...selection, quote, requestMetadata: metadata }) });
     if (!response.ok || !response.body) throw new Error(`API ${response.status}`);
     const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = "";
     try {

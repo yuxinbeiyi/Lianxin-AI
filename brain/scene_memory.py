@@ -315,6 +315,9 @@ class SceneMemoryRuntime:
         if is_vision_failure(raw):
             return {"ok": False, "error": str(raw)[:400]}
         text = " ".join(str(raw).split())
+        return self.record_external_observation(text, source)
+
+    def record_external_observation(self, text, source):
         if not text or _is_noise(text):
             return {"ok": False, "error": "画面无有效变化"}
         with self._lock:

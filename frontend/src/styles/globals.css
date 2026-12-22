@@ -65,12 +65,6 @@ kbd { padding: 3px 5px; color: #a8c0c1; border: 1px solid rgba(157,214,205,.2); 
 .main-stage { position: relative; min-width: 0; min-height: 0; background: rgba(5, 16, 22, var(--lx-chat-mask, .75)); }
 .workspace { height: 100%; min-height: 0; }
 .chat-workspace { display: flex; flex-direction: column; }
-.conversation-header { display: flex; align-items: center; justify-content: space-between; min-height: 51px; padding: 0 22px; border-bottom: 1px solid var(--lx-border); background: rgba(9, 27, 34, .38); }
-.conversation-header > div { display: flex; align-items: center; gap: 9px; }
-.conversation-live { width: 7px; height: 7px; border-radius: 50%; background: var(--lx-accent); }
-.conversation-header strong { font-size: 13px; }
-.edit-title { color: var(--lx-text-muted); font-size: 13px; }
-.conversation-meta { color: #779095; font-size: 10px; }
 .message-viewport { position: relative; flex: 1; min-height: 0; overflow-y: auto; background: linear-gradient(90deg, rgba(4,15,20,.06), rgba(4,15,20,.26)); }
 .message-list { width: min(760px, calc(100% - 64px)); margin: 0 auto; padding: 27px 0 20px; }
 .scroll-to-bottom { position: absolute; right: 26px; bottom: 18px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; font-size: 12px; color: var(--lx-text-muted); border: 1px solid var(--lx-border); border-radius: 999px; background: rgba(13, 35, 44, .82); backdrop-filter: blur(10px); box-shadow: 0 4px 16px rgba(0, 0, 0, .28); cursor: pointer; transition: color .15s, transform .15s, background .15s; }

@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LianXin’s Atelier · 莲心的小屋</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#fcf7f1;color:#283823;font:1.1vw Georgia,"Songti SC",SimSun,serif}
+button,a{color:inherit;font:inherit;cursor:pointer;text-decoration:none;background:none;border:none;padding:0}
+button:hover,a:hover{color:#974032}
+header,nav,header div,h2,section{display:flex;align-items:center}
+header{padding:0 3.5%;height:5vw;background:#f7efe7;border-bottom:1px solid #d6ccbe;justify-content:space-between}
+nav{gap:3.5vw;font-size:1.3vw}
+nav a{border-bottom:3px solid transparent;padding:.5em 0}
+.active{border-color:#435535}
+b{font:italic bold 1.85vw Georgia}
+b span{font:2.5vw Georgia;color:#47613a;margin-right:1vw}
+header div{gap:2vw}
+svg{width:1.5em;stroke:currentColor;fill:none;stroke-width:1.6}
+.hero{position:relative;isolation:isolate;padding:3.4vw 4.2vw;height:24.7vw;overflow:hidden}
+.hero i{position:absolute;right:0;top:0;width:66%;height:100%;z-index:-1;mask-image:linear-gradient(90deg,transparent 0%,transparent 13%,black 26%)}
+h1,h2,h3,p{margin:0;font-weight:400}
+h1{font:italic 4.55vw Georgia;letter-spacing:-.04em}
+h1:after{content:"";display:block;width:3.5vw;border-bottom:2px solid #923838;margin:.7vw 0}
+h3{font-size:1.8vw}
+p{line-height:1.65;margin:1vw 0 1.8vw}
+.cta{display:inline-block;background:#546c40;color:white;padding:.68em 1.8em;border:1px solid #415832;border-radius:5px;margin-right:1.4em}
+.cta:hover{background:#354a2b;color:white}
+.outline{background:#fcf7f1;color:#304328}
+main{display:grid;grid-template-columns:34.5% 30.5% 21% 14%;padding:2vw 0}
+article{padding:0 1.2vw;border-right:1px solid #d6ccbe}
+article:first-child{padding-left:2vw}
+h2{font:italic 1.6vw Georgia;border-bottom:1px solid #adab98;padding-bottom:.7vw;margin-bottom:1.15vw;gap:1vw}
+small,h2 a{font:normal .85vw Georgia,SimSun}
+h2 a{margin-left:auto}
+section{gap:1vw;text-align:left}
+section+section{margin-top:1vw;border-top:1px solid #d6ccbe;padding-top:1vw}
+i{display:block;background:url(art.png) no-repeat;border-radius:5px}
+section i{width:37%;flex:none}
+section button{text-align:left;font-weight:bold;font-size:1.02vw}
+section p{font-size:.86vw;margin:.7vw 0;color:#635e52}
+.photos{display:flex;gap:.6vw}
+.photos button{flex:1;transition:transform .25s}
+.photos button:hover{transform:translateY(-4px)}
+aside{margin:1vw;background:#f7ead8;box-shadow:0 4px 14px #64462828, -7px 7px #eee1cf;position:relative;text-align:center;padding:2vw 1vw;align-self:start}
+aside:before{content:'☘';position:absolute;right:8%;top:-1em;border-radius:50%;background:#8d3834;color:#ddb496;padding:.5em;transform:rotate(16deg);box-shadow:0 2px 4px #642b27}
+aside h2{justify-content:center;font-size:1.45vw}
+aside .cta{margin:0}
+.pet{position:fixed;bottom:0;right:0;width:14%;z-index:2}
+.pet i{width:100%;mask-image:linear-gradient(90deg,transparent,#000 10%)}
+.pet span{display:block;border:1px solid #bbafa0;background:#fffbf5;border-radius:2em;margin:0 1vw .35vw;padding:.7em;font-size:.95vw;box-shadow:0 4px 12px #45372818}
+dialog{width:min(560px,94vw);color:inherit;border:1px solid #dacdbb;background:#fffaf2;padding:36px;font:17px/1.8 Georgia,SimSun;max-height:90dvh}
+dialog::backdrop{background:#20282070;backdrop-filter:blur(4px)}
+dialog h2{font-size:25px;padding-right:20px}
+dialog i{width:min(100%,34vh);margin:auto}
+.close{position:absolute;top:6px;right:15px;font-size:28px}
+input,textarea{display:block;width:100%;padding:12px;font:inherit;margin:14px 0;background:white;border:1px solid #b1ab97}
+.row{display:block;padding:12px 0;border-bottom:1px solid #ddd;width:100%;text-align:left}
+@media(max-width:900px){
+body{font-size:16px}header{flex-wrap:wrap;height:auto;padding:12px 4%}b,b span{font-size:21px}nav{order:3;width:100%;justify-content:space-between;font-size:16px;margin-top:10px}
+.hero{height:auto;padding:0 5% 24px}.hero i{position:relative;width:110%;margin:0 -5% 15px;height:44vw;mask-image:linear-gradient(0deg,transparent,black 18%);background-size:220% auto!important;background-position:95% 16%!important}
+h1{font-size:9vw}h3{font-size:18px;margin-top:12px}p{margin:12px 0}.cta{font-size:14px;padding:10px;margin-right:6px}
+main{display:block;padding:0 5% 110px}article,article:first-child{padding:16px 0;border:none}h2,aside h2{font-size:21px;padding-bottom:10px;margin-bottom:14px}small,h2 a{font-size:12px}section button{font-size:15px}section p{font-size:13px}section{gap:12px}section+section{margin-top:14px;padding-top:14px}.photos{gap:8px}aside{padding:25px;margin:20px 0}.pet{position:static;display:flex;justify-content:flex-end;align-items:center;margin-top:-95px}.pet i{width:100px}.pet span{font-size:14px;padding:14px}
+}
+</style>
+<header><a href="#home"><b><span>☘</span> LianXin’s Atelier</b></a><nav><a href="#home">Home</a><a href="#journal">Journal</a><a href="#gallery">Gallery</a><a href="#bookroom">Bookroom</a></nav><div><a href="#about">About</a><a aria-label="搜索" href="#search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="8"/><path d="M16 16L23 23"/></svg></a></div></header>
+<div class="hero"><i id="studio"></i><h1>A Little Place for Us.</h1><h3>这里是我和莲心共同经营的小小空间。</h3><p>关于技术的探索，关于创作的记录，以及来自世界各地的信件。欢迎来到这里。</p><a class="cta" href="#journal">Explore Journal　→</a><a class="cta outline" href="#gallery">Visit Gallery　↗</a></div>
+<main>
+<article><h2>Recent Journal <small>最新文章</small><a href="#journal">View All →</a></h2><div id="posts"></div></article>
+<article><h2>Gallery Preview <small>壁纸预览</small><a href="#gallery">View Gallery →</a></h2><div class="photos" id="pictures"></div></article>
+<aside><h2>✉　Letters to LianXin.</h2><p>有什么想对莲心说的吗？<br>不妨写下一张小纸条，<br>让这份心意抵达这里。</p><a href="#bookroom" class="cta">✎　Write a Letter</a></aside>
+</main>
+<a class="pet" href="#companion" aria-label="与莲心互动"><span>下午好，<br>今天有什么想聊的吗？</span><i id="portrait"></i></a>
+<dialog><button class="close" aria-label="关闭">×</button><div id="content"></div></dialog>
+<script>
+const $=s=>document.querySelector(s), box=$('dialog'), panel=$('#content')
+function crop(el,x,y,w,h){
+ el.style.aspectRatio=w+'/'+h
+ el.style.backgroundSize=171700/w+'% '+91600/h+'%'
+ el.style.backgroundPosition=100*x/(1717-w)+'% '+100*y/(916-h)+'%'
+}
+crop($('#studio'),584,62,1133,424)
+crop($('#portrait'),1481,616,236,300)
+const entries=[
+['从零开始，为莲心设计长期记忆系统。','记录莲心构建长期记忆的过程，从需求设定、架构设计到实际使用中的体会。','2025-01-18　｜　我 & 莲心','如果我说「最近改喝红茶了」，下次聊天时，莲心应该记得红茶，还是以前的咖啡？','我们把偏好和发生的时刻放在一起。旧记录仍然能解释过去，新记录负责回答今天。检索时除了找相似的句子，还要问一句，这条记忆现在还适用吗？'],
+['一次关于计算机视觉的独立开发实践。','从想到落地的完整记录，使用轻量模型实现图像理解与检索。','2025-01-12　｜　我','我想从一整年的照片里找到一张傍晚的站台。照片没有标签，文件名也只剩一串数字。','第一次检索带回来许多晚霞，却没有铁轨。把天空裁掉一部分，再用站台的轮廓做参考，结果终于接近了记忆里的场景。这个小实验提醒我，先观察检索失败的样本，再决定要调整什么。']]
+const names=['叶隙微光','暮色天台','月下书窗']
+entries.forEach(([title,desc,date],n)=>{
+ $('#posts').insertAdjacentHTML('beforeend','<section><i></i><div><button onclick="location.hash=\'post'+n+'\'">'+title+'</button><p>'+desc+'</p><small>'+date+'</small></div></section>')
+ crop($('#posts section:last-child i'),36,n?749:584,196,129)
+})
+function photos(el){
+ names.forEach((name,n)=>{
+ const btn=document.createElement('button')
+ btn.title=name
+ btn.setAttribute('aria-label',name)
+ btn.innerHTML='<i></i>'
+ crop(btn.firstChild,[611,784,954][n],582,[159,157,146][n],289)
+ btn.onclick=()=>location.hash='pic'+n
+ el.append(btn)
+ })
+}
+photos($('#pictures'))
+function home(){location.hash='home'}
+$('.close').onclick=home
+box.oncancel=home
+box.onclick=e=>{if(e.target===box)home()}
+function show(){
+ const key=location.hash.slice(1)||'home'
+ document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('active',a.hash==='#'+key))
+ if(key==='home'){box.close();return}
+ const titles={journal:'Journal',gallery:'Gallery',about:'About · 莲心的小屋',bookroom:'Letters to LianXin.',search:'搜索',companion:'莲心'}
+ const n=Number(key.slice(-1))
+ panel.innerHTML='<h2></h2>'
+ panel.firstChild.textContent=titles[key]||'LianXin’s Atelier'
+ if(/^post[01]$/.test(key)){
+ const [title,,date,...paragraphs]=entries[n]
+ panel.firstChild.textContent=title
+ panel.insertAdjacentHTML('beforeend',date+paragraphs.map(t=>'<p>'+t+'</p>').join('')+'<a href="#journal">← Journal</a>')
+ }else if(/^pic[012]$/.test(key)){
+ panel.firstChild.textContent=names[n]
+ panel.append($('#pictures').children[n].firstChild.cloneNode())
+ panel.insertAdjacentHTML('beforeend','<a href="#gallery">← Gallery</a>　<a href="#pic'+(n+1)%3+'">下一张 →</a>')
+ }else if(key==='gallery'){
+ const list=document.createElement('div');list.className='photos';panel.append(list);photos(list)
+ }else if(key==='search'||key==='journal'){
+ const list=document.createElement('div')
+ const items=entries.map(([title,desc],j)=>[title,'post'+j,desc])
+ if(key==='search'){
+ items.push(...names.map((name,j)=>[name,'pic'+j,'画廊']),['写信给莲心','bookroom','书屋'])
+ panel.insertAdjacentHTML('beforeend','<input type="search" aria-label="搜索" placeholder="搜索文章、画作或书屋" autofocus>')
+ $('input').oninput=e=>filter(e.target.value.trim())
+ }
+ function filter(q){list.innerHTML=items.filter(([t,,d])=>(t+d).includes(q)).map(([t,k])=>'<a class="row" href="#'+k+'">'+t+'</a>').join('')||'没有找到相关内容。'}
+ panel.append(list);filter('')
+ }else if(key==='bookroom'){
+ panel.insertAdjacentHTML('beforeend','<p>信件仅保存在此浏览器，尚未寄出或公开。</p><textarea rows="6" aria-label="信件" placeholder="亲爱的莲心…"></textarea><button class="cta">保存草稿</button><output aria-live="polite"></output>')
+ const field=$('textarea'),status=$('output')
+ try{field.value=localStorage.getItem('atelierLetter')||''}catch{status.textContent='浏览器无法读取草稿'}
+ field.oninput=()=>status.textContent='未保存'
+ $('#content button').onclick=()=>{try{localStorage.setItem('atelierLetter',field.value);status.textContent='已保存到本机'}catch{status.textContent='保存失败，请复制留存'}}
+ }else if(key==='companion'){
+ panel.insertAdjacentHTML('beforeend','<p>今天想读点什么，还是看看窗外的月亮？</p><a class="row" href="#post0">聊聊你的记忆</a><a class="row" href="#pic2">一起看月亮</a><a class="row" href="#bookroom">给你写信</a>')
+ }else{panel.insertAdjacentHTML('beforeend','<p>这里是我和莲心共同经营的创作空间。莲心是无尽书馆的管理员。我们一起写开发日志、收藏插画，也为路过的你留了一张书桌。</p>')}
+ box.showModal()
+ box.scrollTop=0
+}
+onhashchange=show
+show()
+</script>
+</html>

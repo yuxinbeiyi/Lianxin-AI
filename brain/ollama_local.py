@@ -280,7 +280,7 @@ def warmup(config: dict, *, force: bool = False) -> dict:
 
     Ollama 默认按需加载：/api/tags 只列磁盘模型，首次推理才载入权重。用户点
     「启动 / 刷新状态」期望看到 GPU 真正拉起，因此这里用一次空 prompt 的
-    /api/generate 请求触发加载并附带 options。已驻留且参数一致时不重复预热；
+    /api/generate 请求触发加载并附带 options。已驻留时不重复预热；
     点「按新参数重载」时 force=True，先卸载再加载。
     """
     with _lock:
@@ -290,16 +290,11 @@ def warmup(config: dict, *, force: bool = False) -> dict:
         model = str((config or {}).get("ollama_model") or "").strip()
         if not model:
             return {**state, "status": "model_not_configured"}
-        expected, _ = vision_options(config)
-        actual = state.get("vramActual") or {}
-        matched = (
-            state.get("modelLoaded")
-            and actual.get("contextLength") == expected["num_ctx"]
-        )
-        if matched and not force:
+        # Ollama may round num_ctx up. Only explicit settings reloads evict a resident model.
+        if state.get("modelLoaded") and not force:
             return {**state, "status": "already_warm", "warmup": "already_loaded"}
 
-        loaded = _load_model(config, force=force or matched)
+        loaded = _load_model(config, force=force)
         refreshed = status(config)
         if loaded["status"] != "loaded":
             return {**refreshed, **loaded}

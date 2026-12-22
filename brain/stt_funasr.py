@@ -89,6 +89,8 @@ def _model_source() -> str:
 
 
 def _transcribe_via_service(wav_bytes: bytes, language: str) -> Optional[str]:
+    if _model is not None:
+        return None
     endpoint = _service_endpoint()
     if not endpoint:
         return None

@@ -93,6 +93,7 @@ class VoiceDuplexManager:
         self._lock = threading.Lock()
         self._vad_paused = False
         self._vad_cooldown_until = 0.0
+        self.connecting = False
         self._muted = False
         self._headphone_mode = False  # 耳机模式：允许TTS期间语音打断
 
@@ -159,7 +160,7 @@ class VoiceDuplexManager:
         """恢复 VAD 处理：TTS 结束后延迟 cooldown 秒才接受音频（防止延迟的 TTS 回声帧）。"""
         with self._lock:
             self._vad_paused = False
-            self._vad_cooldown_until = time.time() + cooldown
+            self._vad_cooldown_until = 0.0 if self._headphone_mode else time.time() + cooldown
 
     def set_muted(self, muted: bool):
         self._muted = bool(muted)
@@ -172,6 +173,8 @@ class VoiceDuplexManager:
 
     # ── VAD 回调 ──────────────────────────────────────
     def _on_voice_start(self):
+        if self.connecting or self._muted:
+            return
         if self._on_voice_start_ui:
             _safe_call(self._on_voice_start_ui)
 
@@ -191,7 +194,7 @@ class VoiceDuplexManager:
 
     def _on_voice_end(self, wav_bytes: bytes):
         with self._lock:
-            if self._vad_paused or self._muted:
+            if self.connecting or self._vad_paused or self._muted:
                 return  # 扬声器模式：丢弃 TTS 回声
             if time.time() < self._vad_cooldown_until:
                 return  # TTS 刚结束 → 冷却期内丢弃延迟的回声尾帧
@@ -215,9 +218,10 @@ class VoiceDuplexManager:
             self._set_state(STATE_STOPPED)
             return False
 
+        self.connecting = True
         self._vad_worker = worker
         worker.start()
-        self._set_state(STATE_LISTENING)
+        self._set_state("CONNECTING")
 
         # 在后台提前加载 STT，避免用户第一次说话时才触发模型加载。
         # 语音采集和 UI 不被阻塞；VoiceDuplexManager 内部的模型锁负责
@@ -230,6 +234,16 @@ class VoiceDuplexManager:
         return True
 
     def _preload_stt(self):
+        worker = self._vad_worker
+        if worker is None:
+            return
+        if not worker.open_finished.wait(10) or not worker.opened:
+            self.start_error = "麦克风打开失败，请检查设备和权限"
+            if self._on_stt_ready:
+                _safe_call(self._on_stt_ready, False)
+            return
+        if self._vad_worker is not worker:
+            return
         ready = False
         def progress(stage, percent=None):
             callback = self._on_stt_progress
@@ -258,6 +272,9 @@ class VoiceDuplexManager:
             logger.warning(f"⚠️ FunASR 预加载异常: {exc}")
         if self._on_stt_ready:
             _safe_call(self._on_stt_ready, ready)
+        if ready and self._vad_worker is worker:
+            self.connecting = False
+            self._set_state(STATE_LISTENING)
 
     def stop(self):
         self._set_state(STATE_STOPPED)
@@ -282,10 +299,12 @@ class VoiceDuplexManager:
 
             self._set_state(STATE_PROCESSING)
             transcript = self._transcribe(wav_bytes)
+            if self._state == STATE_STOPPED:
+                return
 
             # 过滤无效转录：空文本、纯标签、过短
             t = (transcript or "").strip()
-            if not t or len(t) <= 1:
+            if not t or t.strip("，。！？、,.!? ") in ("", "你", "我", "呃", "啊", "嗯嗯嗯"):
                 self._set_state(STATE_LISTENING)
                 continue
             if t.startswith("<|") or t in ("。", "，", "？", "！"):

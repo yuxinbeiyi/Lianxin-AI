@@ -18,6 +18,7 @@ Usage::
 from __future__ import annotations
 
 import sys
+import queue
 import threading
 import time
 from pathlib import Path
@@ -30,6 +31,27 @@ _REAL_STDOUT = None
 _REAL_STDERR = None
 _LOG_STREAM = None
 _WRITE_LOCK = threading.Lock()
+_CONSOLE = queue.Queue(maxsize=2048)
+
+
+def _console_worker():
+    while True:
+        stream, data = _CONSOLE.get()
+        try:
+            stream.write(data)
+            stream.flush()
+        except Exception:
+            pass
+
+
+def _mirror(stream, data):
+    # A paused Windows console or full launcher pipe must never stall API threads.
+    if stream is not None:
+        try:
+            _CONSOLE.put_nowait((stream, data))
+        except queue.Full:
+            pass  # debug.log retains the complete output.
+
 
 
 class _TeeWriter:
@@ -43,12 +65,7 @@ class _TeeWriter:
         # Locked: api_server is multi-threaded (one thread per HTTP request),
         # so a bare print() would interleave its content/newline writes.
         with _WRITE_LOCK:
-            if self._real is not None:
-                try:
-                    self._real.write(data)
-                    self._real.flush()
-                except Exception:
-                    pass
+            _mirror(self._real, data)
             if self._log is not None:
                 try:
                     self._log.write(data)
@@ -59,11 +76,6 @@ class _TeeWriter:
 
     def flush(self) -> None:
         with _WRITE_LOCK:
-            if self._real is not None:
-                try:
-                    self._real.flush()
-                except Exception:
-                    pass
             if self._log is not None:
                 try:
                     self._log.flush()
@@ -123,6 +135,7 @@ def install(log_filename: str = "debug.log") -> Path:
     except Exception:
         log_fp = None
     if log_fp is not None:
+        threading.Thread(target=_console_worker, name="console-mirror", daemon=True).start()
         _LOG_STREAM = log_fp
         sys.stdout = _TeeWriter(log_fp, _REAL_STDOUT)
         sys.stderr = _TeeWriter(log_fp, _REAL_STDERR)
@@ -138,12 +151,8 @@ def log(tag: str, message: str, *, console: bool = True) -> None:
     ts = time.strftime("%H:%M:%S")
     line = f"[{ts}] [{tag}] {message}\n"
     with _WRITE_LOCK:
-        if console and _REAL_STDOUT is not None:
-            try:
-                _REAL_STDOUT.write(line)
-                _REAL_STDOUT.flush()
-            except Exception:
-                pass
+        if console and _LOG_STREAM is not None:
+            _mirror(_REAL_STDOUT, line)
         if _LOG_STREAM is not None:
             try:
                 _LOG_STREAM.write(line)

@@ -135,6 +135,7 @@ def camera_access_requested(text: str, forced_tool: str | None = None) -> bool:
         r"|(?:前置|后置)?(?:摄像头|相机).{0,12}(?:拍照|拍一张|拍张|拍个|看看?|看一下|查看|抓拍|画面|工具|在哪|有没有)"
         r"|(?:前置|后置)?摄像头(?:$|[，。？！?!]|吗|呢)"
         r"|(?:看看|看一下|瞧瞧)(?:你面前|我面前|我)(?:$|[，。？！?!]|(?:的)?(?:脸|表情|穿搭|样子|在干嘛|做什么)|穿)"
+        r"|(?:看看|看一下|瞧瞧)(?:屏幕|电脑|显示器)前的我"
         r"|(?:给我|帮我|请)?(?:拍|照)(?:一)?张?照(?:片)?(?:给我|看看)?"
         r"|拍照|拍一张|拍张照|拍个照",
         request,
@@ -154,6 +155,17 @@ def camera_access_requested(text: str, forced_tool: str | None = None) -> bool:
     ):
         return False
     return True
+
+
+def call_screen_requested(text: str) -> bool:
+    request = _normalized_request_text(text)
+    if re.search(r"(?:不要|别|禁止|不许|不是|不用|没让|不准).{0,16}(?:截屏|截图|屏幕|桌面)", request):
+        return False
+    return bool(re.search(
+        r"^(?:请|帮我|麻烦你|给我|请帮我)?(?:截屏|截图)(?:一下|一张|给我)?[。！？!? ]*$"
+        r"|(?:看|查看|读取|分析|描述|截取)(?:一下|看)?(?:我的|我|当前|电脑|的)*(?:屏幕|桌面)(?!前)"
+        r"|(?:电脑屏幕|屏幕|电脑桌面)(?:上|中|里|内容|显示).{0,16}(?:什么|哪|多少|怎么|吗|？|\?)", request))
+
 
 
 def camera_explicitly_denied(text: str) -> bool:

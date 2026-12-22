@@ -210,7 +210,7 @@ def _drain_stderr(proc: subprocess.Popen):
     """读取并记录 worker 的 stderr 日志（后台线程）。"""
     try:
         for line in proc.stderr:
-            logger.debug(f"[GPT-SoVITS] {line.rstrip()}")
+            logger.warning("[GPT-SoVITS worker] %s", line.rstrip()[:500])
     except Exception:
         pass
 
@@ -218,6 +218,28 @@ def _drain_stderr(proc: subprocess.Popen):
 def _worker_is_running() -> bool:
     '''worker 子进程是否存活（存活即模型已加载，无需冷启动）。'''
     return _worker_process is not None and _worker_process.poll() is None
+
+
+_retry_resources_at = 0.0
+
+
+def _admit_sovits(env, minimum_vram):
+    global _retry_resources_at
+    from utils.model_resource_manager import get_model_resource_manager
+    from utils.memory_guard import get_memory_status
+    now = time.monotonic()
+    if now < _retry_resources_at:
+        raise RuntimeError("本地语音资源不足，稍后自动重试")
+    manager = get_model_resource_manager()
+    admission = manager.acquire("gpt_sovits", minimum_free_mb=minimum_vram, fallback="cpu")
+    if not admission.granted:
+        memory = get_memory_status()
+        if not memory or memory["available_mb"] < 4096:
+            _retry_resources_at = now + 15
+            raise RuntimeError("显存和系统内存不足，暂时无法朗读，15 秒后重试")
+        env.update(CUDA_VISIBLE_DEVICES="-1", is_half="False", OMP_NUM_THREADS="2", MKL_NUM_THREADS="2")
+        logger.warning("GPT-SoVITS 使用本机 CPU：%s", admission.reason)
+    return manager
 
 
 def _ensure_worker() -> subprocess.Popen:
@@ -266,15 +288,7 @@ def _ensure_worker() -> subprocess.Popen:
     env["GPT_SOVITS_SOVITS_PATH"] = str(cfg.get("gpt_sovits_sovits_path", "") or "").strip()
 
     minimum_vram = int(cfg.get("gpt_sovits_min_free_vram_mb", 2048) or 0)
-    from utils.model_resource_manager import get_model_resource_manager
-    resource_manager = get_model_resource_manager()
-    admission = resource_manager.acquire(
-        "gpt_sovits", minimum_free_mb=minimum_vram, fallback="edge"
-    )
-    if not admission.granted:
-        raise RuntimeError(
-            f"GPT-SoVITS GPU admission denied: {admission.reason}; falling back to Edge-TTS"
-        )
+    resource_manager = _admit_sovits(env, minimum_vram)
 
     try:
         logger.info(f"启动 GPT-SoVITS 持久 worker（版本 {version}，模型加载中，首次约 5-15 秒）")
@@ -788,6 +802,7 @@ class TtsEngine:
         try:
             return self._synthesize_gpt_sovits(text, output_path, mood, speed)
         except Exception as e:
+            tts_health.note_engine_failure("gpt_sovits", str(e))
             logger.warning(f"GPT-SoVITS WAV 合成失败: {e}")
             tts_obs.emit("engine.exception", text_len=len(text or ""), error=str(e)[:200])
             return False
@@ -932,13 +947,13 @@ class TtsEngine:
 
             reader = threading.Thread(target=_reader, daemon=True)
             reader.start()
-            reader.join(timeout=300)  # 首运行含模型加载，最多等 5 分钟
+            reader.join(timeout=60)  # CPU 冷启动也有界，避免语音队列长期阻塞
 
             if reader.is_alive():
                 tts_obs.emit("engine.timeout", text_len=len(text),
                              elapsed_s=round(time.monotonic() - _request_started, 2))
                 _close_worker()
-                raise RuntimeError("GPT-SoVITS 合成超时（300s）")
+                raise RuntimeError("GPT-SoVITS 合成超时（60s）")
 
             response_line = result_queue.get_nowait()
             _mark_worker_used()
@@ -948,8 +963,10 @@ class TtsEngine:
             except json.JSONDecodeError:
                 tts_obs.emit("engine.bad_response", text_len=len(text),
                              response=str(response_line)[:200])
+                code = worker.poll()
+                logger.warning("GPT-SoVITS worker 响应异常，退出码=%s", code)
                 _close_worker()
-                raise RuntimeError(f"解析 worker 响应失败: {response_line}")
+                raise RuntimeError(f"解析 worker 响应失败（退出码={code}）: {response_line}")
 
         if data.get("success"):
             tts_obs.emit("engine.ok", text_len=len(text),

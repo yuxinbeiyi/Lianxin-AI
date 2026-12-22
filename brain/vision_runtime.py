@@ -462,15 +462,15 @@ class VisionRuntime:
             # 同一物理摄像头的帧分发给视频通话观察会话（内部 3 秒节流）。
             # 失败绝不能影响环境感知主链路，故完全吞掉异常。
             if ok:
-                self._publish_video_call_frame(self._jpeg)
+                self._publish_video_call_frame(self._jpeg, frame, self._frame_at)
         except Exception as exc:
             print(f"[视觉运行时] 帧缓存失败: {exc}", flush=True)
 
     @staticmethod
-    def _publish_video_call_frame(jpeg: bytes) -> None:
+    def _publish_video_call_frame(jpeg: bytes, frame, captured_at) -> None:
         try:
             from brain.video_call_vision import get_video_call_session
-            get_video_call_session().ingest_frame(jpeg)
+            get_video_call_session().ingest_frame(jpeg, captured_at, frame)
         except Exception:
             pass
 

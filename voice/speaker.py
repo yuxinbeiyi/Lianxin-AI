@@ -433,11 +433,6 @@ class VoiceSpeaker:
                 except Exception:
                     pass
                 self._current_channel = None
-            else:
-                try:
-                    pygame.mixer.stop()
-                except Exception:
-                    pass
 
     # ── 内部方法 ─────────────────────────────────────────────
 
@@ -632,8 +627,9 @@ class VoiceSpeaker:
                 channel = pygame.mixer.find_channel()
                 if channel is None:
                     # 如果没有空闲通道，直接播放（可能会抢占其他音效，但概率低）
-                    sound.play()
-                    self._current_channel = None
+                    self._current_channel = sound.play()
+                    if self._current_channel is None:
+                        return False
                 else:
                     channel.play(sound)
                     self._current_channel = channel

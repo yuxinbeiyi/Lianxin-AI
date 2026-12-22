@@ -44,7 +44,9 @@ class WebRTCVADWorker(threading.Thread):
         self._on_voice_end = on_voice_end
         self._on_volume = on_volume
 
-        self._running = False
+        self.open_finished = threading.Event()
+        self.opened = False
+        self._running = True
         self._vad = None
 
         # ── VAD 参数 ─────────────────────────────────
@@ -93,26 +95,35 @@ class WebRTCVADWorker(threading.Thread):
         if self._vad is None and not self._load_vad():
             return
 
-        self._running = True
-        import pyaudio  # type: ignore
+        p = None
+        try:
+            import pyaudio  # type: ignore
 
-        p = pyaudio.PyAudio()
+            p = pyaudio.PyAudio()
 
-        if self.input_device_index is not None:
-            try:
-                info = p.get_device_info_by_index(self.input_device_index)
-                logger.info(f"🎧 使用: [{self.input_device_index}] {info.get('name')}")
-            except Exception:
-                self.input_device_index = None
+            if self.input_device_index is not None:
+                try:
+                    info = p.get_device_info_by_index(self.input_device_index)
+                    logger.info(f"🎧 使用: [{self.input_device_index}] {info.get('name')}")
+                except Exception:
+                    self.input_device_index = None
 
-        stream = p.open(
-            format=pyaudio.paInt16,
-            channels=1,
-            rate=self.SAMPLE_RATE,
-            input=True,
-            input_device_index=self.input_device_index,
-            frames_per_buffer=self.CHUNK_SIZE,
-        )
+            stream = p.open(
+                format=pyaudio.paInt16,
+                channels=1,
+                rate=self.SAMPLE_RATE,
+                input=True,
+                input_device_index=self.input_device_index,
+                frames_per_buffer=self.CHUNK_SIZE,
+            )
+            self.opened = True
+        except Exception:
+            logger.exception("麦克风打开失败")
+            if p is not None:
+                p.terminate()
+            return
+        finally:
+            self.open_finished.set()
         logger.info("🎙️ WebRTC VAD 麦克风监听已启动")
 
         try:

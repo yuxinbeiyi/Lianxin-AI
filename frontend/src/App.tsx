@@ -1277,19 +1277,6 @@ function ChatWorkspace({
     setHiddenMessageIds((current) => new Set(current).add(message.id));
   return (
     <section className="workspace chat-workspace">
-      <div className="conversation-header">
-        <div>
-          <span className="conversation-live" />
-          <strong>默认对话</strong>
-          <span className="edit-title">✎</span>
-        </div>
-        <span className="conversation-meta">
-          Python 核心 ·{" "}
-          {busy || interactionThinking || proactiveThinking
-            ? "正在回复"
-            : "已连接"}
-        </span>
-      </div>
       <div
         className="message-viewport"
         ref={viewportRef}
@@ -3644,7 +3631,8 @@ export function App() {
   if (panel === "video-call")
     return (
       <VideoCallPanel
-        onClose={() => setPanel("none")}
+        ttsNotice={ttsNotice}
+        onClose={() => { setVoiceActive(false); setPanel("none"); }}
         userAvatar={avatar.userDataUrl}
       />
     );
