@@ -6,7 +6,6 @@ import "./styles/global-settings.css";
 import { App } from "./App";
 import { VisionWindow } from "./components/VisionPanel";
 import { SettingsWindow } from "./components/SettingsWindow";
-import { PetSpriteWindow } from "./components/PetSpriteWindow";
 import { PetLive2DWindow } from "./components/PetLive2DWindow";
 import { PetChatWindow } from "./components/PetChatWindow";
 import { isSettingsWindowId } from "./utils/settingsWindow";
@@ -21,7 +20,6 @@ if (petRoute) document.documentElement.classList.add(petRoute === "chat" ? "chat
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     {isVisionWindow ? <VisionWindow />
-      : petRoute === "sprite" ? <PetSpriteWindow />
         : petRoute === "live2d" ? <PetLive2DWindow />
           : petRoute === "chat" ? <PetChatWindow />
             : isSettingsWindowId(settingsWindowId) ? <SettingsWindow id={settingsWindowId} />

@@ -3,7 +3,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor, getCurrentWindow, LogicalSize, PhysicalPosition } from "@tauri-apps/api/window";
 import { Mic, Send, Settings, Square, Volume2, VolumeX } from "lucide-react";
-import { lianxinApi, type Live2DCue, type PetSettingsState, type PetSettingsValues } from "../services/lianxinApi";
+import { lianxinApi, type Interaction, type Live2DCue, type PetSettingsState, type PetSettingsValues } from "../services/lianxinApi";
 import { openSettingsWindow } from "../utils/settingsWindow";
 import { PET_LABELS } from "../utils/petWindows";
 import "../styles/pet.css";
@@ -21,7 +21,7 @@ type PetMovedPayload = { label?: string; x: number; y: number; width: number; he
 
 const DEFAULT_VALUES: PetSettingsValues = {
   fontSize: 12, fontBold: false, typingSpeed: 40, panelWidth: 360, panelHeight: 300,
-  panelOpacity: 92, spriteScale: 100, speakingBounce: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150, live2dTrackingRange: 420, live2dBubbles: true, live2dChatFeedback: true,
+  panelOpacity: 92, spriteScale: 100, live2dInteractionLanguage: false, live2dTouchMemory: true, live2dTouchStats: true, autoShowDialog: true, faceDelegate: "cpu", faceMimicGain: 150, live2dTrackingRange: 420, live2dBubbles: true, live2dChatFeedback: true,
 };
 type ResizeDirection = "East" | "North" | "NorthEast" | "NorthWest" | "South" | "SouthEast" | "SouthWest" | "West";
 const RESIZE_DIRECTIONS: Record<string, ResizeDirection> = {
@@ -32,6 +32,16 @@ const RESIZE_DIRECTIONS: Record<string, ResizeDirection> = {
 export function PetChatWindow() {
   const windowRef = useRef(getCurrentWindow());
   const [values, setValues] = useState<PetSettingsValues>(DEFAULT_VALUES);
+  const [temporary, setTemporary] = useState("");
+  const interaction = useRef<AbortController | null>(null);
+  const lastTouch = useRef(0);
+  const quietUntil = useRef(0);
+  const dismiss = useCallback((protect = false) => {
+    interaction.current?.abort();
+    interaction.current = null;
+    setTemporary("");
+    if (protect) quietUntil.current = Date.now() + 3000;
+  }, []);
   const [reply, setReply] = useState("");
   const [draft, setDraft] = useState("");
   const [status, setStatus] = useState("就绪");
@@ -66,6 +76,7 @@ export function PetChatWindow() {
   const lastAssistantRef = useRef<{ text: string; at: number } | null>(null);
   const petEventCursorRef = useRef(0);
   const positionedRef = useRef(false);
+  const suppressAutoShowRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.classList.add("chat-host");
@@ -121,6 +132,7 @@ export function PetChatWindow() {
   const displayReply = useCallback(async (text: string, options: { speak: boolean; self?: boolean; userText?: string }) => {
     const content = String(text || "").trim();
     if (!content) return;
+    dismiss(true);
     const at = Date.now();
     if (options.self) selfReplyRef.current = { text: content, at };
     lastAssistantRef.current = { text: content, at };
@@ -141,7 +153,13 @@ export function PetChatWindow() {
     });
     void emit("pet-preview", { text: content }).catch(() => undefined);
     if (options.speak) void lianxinApi.speak(content).catch(() => undefined);
-    if (settingsRef.current.autoShowDialog) void windowRef.current.show().catch(() => undefined);
+    // 自动弹窗只服务于 Live2D 显示场景：主对话、视频通话等其它来源仍更新气泡与表情，
+    // 但不主动弹出对话窗口；视频通话期间由 pet-suppress-autoshow 额外抑制。
+    if (settingsRef.current.autoShowDialog && !suppressAutoShowRef.current) {
+      const live2d = await WebviewWindow.getByLabel(PET_LABELS.live2d).catch(() => null);
+      const live2dVisible = live2d ? await live2d.isVisible().catch(() => false) : false;
+      if (live2dVisible) void windowRef.current.show().catch(() => undefined);
+    }
   }, [emitState, startTypewriter]);
 
   const followPet = useCallback(async (payload: PetMovedPayload, settings: PetSettingsValues, factor: number) => {
@@ -159,8 +177,7 @@ export function PetChatWindow() {
   }, []);
 
   const positionBesidePet = useCallback(async (settings: PetSettingsValues, factor: number) => {
-    const pet = (await WebviewWindow.getByLabel(PET_LABELS.sprite).catch(() => null))
-      ?? (await WebviewWindow.getByLabel(PET_LABELS.live2d).catch(() => null));
+    const pet = (await WebviewWindow.getByLabel(PET_LABELS.live2d).catch(() => null));
     if (!pet) return;
     const [position, size] = await Promise.all([pet.outerPosition(), pet.outerSize()]);
     await followPet({ x: position.x, y: position.y, width: size.width, height: size.height }, settings, factor);
@@ -195,13 +212,14 @@ export function PetChatWindow() {
   useEffect(() => {
     void lianxinApi.settingsPanels().then((state) => setMuted(Boolean(state.global.silentMode))).catch(() => undefined);
   }, []);
-  useEffect(() => { const area = replyRef.current; if (area) area.scrollTop = area.scrollHeight; }, [reply]);
+  useEffect(() => { const area = replyRef.current; if (area) area.scrollTop = area.scrollHeight; }, [reply, temporary]);
 
   const send = async () => {
     const text = draftRef.current.trim();
     if (!text) return;
     // 新消息打断旧回复：先发取消信号，让后端中止正在生成的那一轮；
     // 再递增代号，使旧请求的迟到回复/错误不会污染当前会话。
+    dismiss(true);
     const generation = ++sendGenerationRef.current;
     if (sendingRef.current) {
       void lianxinApi.cancelChat().catch(() => undefined);
@@ -255,6 +273,7 @@ export function PetChatWindow() {
     pollingRef.current = true;
     try {
       const state = await lianxinApi.status();
+      if (state.busy) dismiss(true);
       if (!state.sessionId) return;
       if (sessionIdRef.current !== state.sessionId) {
         sessionIdRef.current = state.sessionId;
@@ -296,6 +315,7 @@ export function PetChatWindow() {
       const state = await lianxinApi.ttsStatus();
       const speaking = Boolean(state.speaking);
       if (speaking === speakingRef.current) return;
+      dismiss(true);
       speakingRef.current = speaking;
       if (speaking) {
         showStatus("正在回复", true);
@@ -374,23 +394,84 @@ export function PetChatWindow() {
       if (!event.payload) return;
       void followPet(event.payload, settingsRef.current, scaleFactorRef.current);
     }));
+    const onHidden = () => { if (document.hidden) dismiss(); };
+    document.addEventListener("visibilitychange", onHidden);
+    unlisteners.push(() => document.removeEventListener("visibilitychange", onHidden));
+    add(listen<boolean>("live2d-language-changed", ({ payload }) => {
+      dismiss();
+      settingsRef.current = { ...settingsRef.current, live2dInteractionLanguage: payload };
+      setValues(settingsRef.current);
+    }));
+    add(listen("live2d-chat-start", () => dismiss(true)));
+    add(listen<{ suppressed?: boolean }>("pet-suppress-autoshow", ({ payload }) => {
+      suppressAutoShowRef.current = Boolean(payload?.suppressed);
+      if (payload?.suppressed) dismiss(true);
+    }));
+    add(listen<Interaction>("live2d-interaction", ({ payload }) => {
+      const panel = windowRef.current;
+      const allowed = () => {
+        const area = replyRef.current;
+        return settingsRef.current.live2dInteractionLanguage && !sendingRef.current && !thinkingRef.current
+          && !speakingRef.current && !voiceActiveRef.current && !typingTimer.current && !draftRef.current && !document.hidden
+          && Date.now() >= quietUntil.current && !window.getSelection()?.toString()
+          && (!area || area.scrollHeight - area.scrollTop - area.clientHeight < 5);
+      };
+      if (!allowed()) return;
+      const first = Date.now() - lastTouch.current > 30000;
+      if (interaction.current && payload.gesture === "tap") return;
+      dismiss();
+      const controller = new AbortController();
+      const { signal } = controller;
+      interaction.current = controller;
+      const visible = async () => await panel.isVisible() && !(await panel.isMinimized());
+      const run = async () => {
+        if (!(await visible()) || signal.aborted || !allowed()) return;
+        lastTouch.current = Date.now();
+        const chance = payload.gesture === "tap" ? 0.55 : payload.gesture === "double" ? 0.8 : 1;
+        if (!first && !payload.waking && Math.random() >= chance) return;
+        const deadline = Date.now() + 5000;
+        const timeout = window.setTimeout(() => dismiss(), 5000);
+        signal.addEventListener("abort", () => clearTimeout(timeout));
+        const { text } = await lianxinApi.interact(payload, signal).finally(() => clearTimeout(timeout));
+        if (!text || !(await visible()) || signal.aborted || !allowed() || Date.now() >= deadline) return;
+        const letters = Array.from(text);
+        let index = 0;
+        const timer = window.setInterval(() => {
+          if (!allowed()) { dismiss(); return; }
+          setTemporary(letters.slice(0, ++index).join(""));
+          if (index >= letters.length) clearInterval(timer);
+        }, Math.min(80, Math.max(5, typingSpeedRef.current)));
+        const restore = window.setTimeout(() => dismiss(), 8000);
+        signal.addEventListener("abort", () => { clearInterval(timer); clearTimeout(restore); });
+        return true;
+      };
+      const wait = window.setTimeout(() => {
+        void run().catch(() => false).then((shown) => {
+          if (!shown && !signal.aborted) dismiss();
+        });
+      }, payload.gesture === "tap" || payload.gesture === "double" ? 380 : 0);
+      signal.addEventListener("abort", () => clearTimeout(wait));
+    }));
     add(listen("pet-toggle-chat", () => {
+      dismiss();
       const window = windowRef.current;
       void window.isVisible().then((visible) => visible ? window.hide() : window.show()).catch(() => undefined);
     }));
     add(listen("pet-exit", () => { void windowRef.current.destroy(); }));
     add(listen<{ visible?: boolean }>("pet-set-visible", (event) => {
       const window = windowRef.current;
+      dismiss();
       if (event.payload?.visible) void window.show().catch(() => undefined);
       else void window.hide().catch(() => undefined);
     }));
-    add(listen("pet-settings-updated", () => { void loadSettings(); }));
+    add(listen("pet-settings-updated", () => { dismiss(); void loadSettings(); }));
     add(windowRef.current.onCloseRequested((event) => {
       event.preventDefault();
+      dismiss();
       void windowRef.current.hide().catch(() => undefined);
     }));
-    return () => { disposed = true; unlisteners.forEach((unlisten) => unlisten()); };
-  }, [followPet, loadSettings]);
+    return () => { interaction.current?.abort(); disposed = true; unlisteners.forEach((unlisten) => unlisten()); };
+  }, [followPet, loadSettings, dismiss]);
 
   useEffect(() => {
     const element = inputRef.current;
@@ -461,14 +542,14 @@ export function PetChatWindow() {
             }}
           />
         ))}
-        <div ref={replyRef} className="pet-chat-reply" style={textStyle}>{reply}</div>
+        <div ref={replyRef} className="pet-chat-reply" style={textStyle}>{temporary || reply}</div>
         <textarea
           ref={inputRef}
           className="pet-chat-input"
           style={textStyle}
           value={draft}
           placeholder="说点什么吧（Enter 发送，Shift+Enter 换行）"
-          onChange={(event) => { setDraft(event.target.value); draftRef.current = event.target.value; }}
+          onChange={(event) => { dismiss(); setDraft(event.target.value); draftRef.current = event.target.value; }}
           onKeyDown={onKeyDown}
         />
         <div className="pet-chat-bar">
@@ -480,7 +561,7 @@ export function PetChatWindow() {
             <input type="checkbox" checked={autoSend} onChange={(event) => setAutoSend(event.target.checked)} />
             自动发送
           </label>
-          <button className="pet-chat-btn" onClick={() => { void openSettingsWindow("pet").catch(() => undefined); }} title="桌宠设置" aria-label="桌宠设置">
+          <button className="pet-chat-btn" onClick={() => { void openSettingsWindow("pet").catch(() => undefined); }} title="Live2D 设置" aria-label="Live2D 设置">
             <Settings size={14} />
           </button>
           <button className="pet-chat-btn" onClick={() => void toggleMute()} title={muted ? "已静音，点击取消静音" : "点击静音"} aria-label="静音">

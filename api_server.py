@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import copy
 import atexit
+from functools import cached_property
 import hashlib
 import base64
 import importlib.util
@@ -38,7 +39,7 @@ from config import get_tts_config, save_tts_config
 _IMAGE_FLOW_LOG = Path(__file__).resolve().parent / "logs" / "image_flow_diagnostic.log"
 _IMAGE_FLOW_LOG_LOCK = threading.Lock()
 
-# ── 桌宠 / Live2D（新版原生窗口）─────────────────────────────
+# ── Live2D（新版原生窗口）─────────────────────────────
 _PET_OPEN_LOCK = threading.Lock()
 _PET_OPEN_REQUEST = 0
 _PET_EVENT_LOCK = threading.Lock()
@@ -52,7 +53,9 @@ _PET_SETTINGS_FIELDS = {
     "panelHeight": "galgame_panel_height",
     "panelOpacity": "galgame_panel_opacity",
     "spriteScale": "galgame_sprite_scale",
-    "speakingBounce": "galgame_speaking_bounce",
+    "live2dTouchMemory": "galgame_live2d_touch_memory",
+    "live2dTouchStats": "galgame_live2d_touch_stats",
+    "live2dInteractionLanguage": "galgame_live2d_interaction_language",
     "autoShowDialog": "galgame_auto_show_dialog",
     "faceDelegate": "galgame_face_delegate",
     "faceMimicGain": "galgame_face_mimic_gain",
@@ -66,7 +69,7 @@ _PET_SETTINGS_INT_RANGES = {
     "panelOpacity": (30, 100), "spriteScale": (50, 300),
     "faceMimicGain": (50, 300), "live2dTrackingRange": (0, 3000),
 }
-_PET_SETTINGS_BOOLS = ("fontBold", "speakingBounce", "autoShowDialog", "live2dBubbles", "live2dChatFeedback")
+_PET_SETTINGS_BOOLS = ("live2dTouchMemory", "live2dTouchStats", "fontBold", "live2dInteractionLanguage", "autoShowDialog", "live2dBubbles", "live2dChatFeedback")
 _PET_SETTINGS_DELEGATES = ("faceDelegate",)
 
 
@@ -1007,6 +1010,8 @@ class LianxinBridge:
     def _end_accompany_session(self) -> None:
         try:
             self._accompany_stats.end_session()
+            if "_touches" in vars(self):
+                self._touches.flush()
         except Exception:
             pass
 
@@ -1464,6 +1469,7 @@ class LianxinBridge:
     def chat(self, text: str, *, voice_manager=None, on_chunk=None) -> dict:
         if not text.strip():
             raise ValueError("消息不能为空")
+        self._interaction.interrupt()
         self._proactive_user_activity()
         reason = self._wait_video_question(text, getattr(voice_manager, "call_cancel", None))
         if reason:
@@ -1476,7 +1482,7 @@ class LianxinBridge:
             assistant_id_before = _latest_assistant_message_id(agent)
             pending_observation = [None]
 
-            # 桌宠/Live2D 小窗走这个非流式接口。它们只渲染文字，但截图/拍照
+            # Live2D 小窗走这个非流式接口。它们只渲染文字，但截图/拍照
             # 仍要像主界面一样落库，图片由主界面的会话轮询显示；返回结构保持
             # 原样（不含 image/attachments），小窗自然拿不到也显示不了图片。
             def _collect_observation(name, result, is_error=False, elapsed_ms=0):
@@ -1492,7 +1498,7 @@ class LianxinBridge:
 
             try:
                 call_sid, focused = self._call_context_id(text)
-                hidden_context = self._vision_hidden_context(text)
+                hidden_context = "\n".join(filter(None, (self._vision_hidden_context(text), self._touch_context(text))))
                 if voice_manager is not None:
                     with self._voice_lock:
                         if self._voice is not voice_manager:
@@ -1513,6 +1519,7 @@ class LianxinBridge:
                 if voice_manager is not None:
                     with self._voice_lock:
                         voice_manager.call_agent = None
+                self._interaction.interrupt()
                 self._busy = False
         return {
             "sessionId": agent._session_id,
@@ -1563,6 +1570,7 @@ class LianxinBridge:
         attachments = list(attachments or [])
         if not text.strip() and not attachments:
             raise ValueError("message or image attachment is required")
+        self._interaction.interrupt()
         self._proactive_user_activity()
         from queue import Queue
 
@@ -1707,7 +1715,7 @@ class LianxinBridge:
                     call_sid, focused = self._call_context_id(text)
                     vision_context = self._vision_hidden_context(text)
                     hidden_context = "\n\n".join(
-                        b for b in (*context_parts, vision_context) if b
+                        b for b in (*context_parts, vision_context, self._touch_context(text)) if b
                     )
                     # 图片/环境观察等系统块不进入用户消息，避免界面泄露。
                     agent_text = "\n\n".join(
@@ -1790,6 +1798,7 @@ class LianxinBridge:
                     with self._stream_lock:
                         self._active_stream = None
                         self._pending_streams.pop(trace_id, None)
+                    self._interaction.interrupt()
                     self._busy = False
                     events.put(None)
 
@@ -3839,6 +3848,7 @@ class LianxinBridge:
     def video_call_camera_start(self, proactive=False) -> dict:
         # 先占租约拉起共享摄像头，再开启会话。若环境感知已持有租约，
         # acquire 不会重复启动采集，两路共用同一帧流。
+        self._interaction.interrupt()
         lease = self.camera_acquire("video-call")
         self._call_proactive = proactive
         session = self.video_call_vision().start()
@@ -4028,6 +4038,7 @@ class LianxinBridge:
             return ""
 
     def start_voice(self, headphones=False) -> dict:
+        self._interaction.interrupt()
         with self._voice_lock:
             if self._voice is not None:
                 if not getattr(self._voice, "start_error", ""):
@@ -4605,40 +4616,56 @@ class LianxinBridge:
         get_persona_manager().delete_profile(profile_id)
         return self.persona_state()
 
-    # ── 桌宠 / Live2D（新版原生窗口）─────────────────────────
+    # ── Live2D（新版原生窗口）─────────────────────────
 
-    def pet_manifest(self) -> dict:
-        from utils.pet_behavior import DEFAULT_TRIGGERS, SELECTABLE_STATES, STATE_INTERVALS, TRIGGER_ITEMS
+    @cached_property
+    def _interaction(self):
+        from utils.live2d_interaction import InteractionGate
+        return InteractionGate()
 
-        root = Path(__file__).resolve().parent / "gui" / "galgame" / "assets" / "animations"
-        labels = dict(SELECTABLE_STATES)
-        states = []
-        for state, interval in STATE_INTERVALS.items():
-            folder = root / state
-            frames = []
-            if folder.is_dir():
-                frames = sorted(
-                    f"{state}/{item.name}" for item in folder.iterdir()
-                    if item.is_file() and item.name.startswith("frame_")
-                    and item.name.endswith(".png") and item.name[6:-4].isdigit()
-                )
-            states.append({
-                "id": state,
-                "interval": interval,
-                "frames": frames,
-                "label": labels.get(state, state),
-                "selectable": state in labels,
-            })
-        return {
-            "frameSize": [95, 150],
-            "states": states,
-            "selectableStates": [{"id": value, "label": label} for value, label in SELECTABLE_STATES],
-            "triggerItems": [{"key": key, "label": label} for key, label in TRIGGER_ITEMS],
-            "defaultTriggers": DEFAULT_TRIGGERS,
-        }
+    @cached_property
+    def _touches(self):
+        from gui.achievement.service import AchievementService
+        from utils.live2d_memory import TouchMemory
+        return TouchMemory(AchievementService)
+
+    def record_live2d_touch(self, event):
+        from utils.settings import get_settings
+        settings = get_settings()
+        if not isinstance(event, dict):
+            raise ValueError("无效的互动事件")
+        event = {**event, "thinking": self._busy or event.get("thinking") is True}
+        self._touches.record(event, settings.galgame_live2d_touch_memory, settings.galgame_live2d_touch_stats)
+        return {"ok": True}
+
+    def _touch_context(self, text):
+        if "_touches" not in vars(self):
+            return ""
+        return self._touches.context(text)
+
+    def live2d_interaction(self, event):
+        from utils.live2d_interaction import generate, interaction_prompt
+        from utils.settings import get_settings
+
+        prompt = interaction_prompt(event)
+        agent = self._agent
+
+        def busy():
+            return (agent is None or agent is not self._agent or self._busy or self._chat_lock.locked()
+                    or self._pending_streams or self._voice is not None or self._tts_worker is not None
+                    or not get_settings().galgame_live2d_interaction_language
+                    or self.video_call_session()["cameraOn"])
+
+        uid = event.get("id")
+        if uid and get_settings().galgame_live2d_touch_memory:
+            prompt = self._touches.context(exclude=uid) + "\n" + prompt
+        text = self._interaction.run(busy, lambda: generate(agent, prompt))
+        if text and uid and get_settings().galgame_live2d_touch_memory:
+            self._touches.remember_reply(uid, text)
+        return {"text": text}
 
     def pet_settings_state(self) -> dict:
-        from utils.pet_behavior import DEFAULT_TRIGGERS, SELECTABLE_STATES, STATE_INTERVALS, TRIGGER_ITEMS
+        from utils.pet_behavior import DEFAULT_TRIGGERS, SELECTABLE_STATES, TRIGGER_ITEMS
         from utils.settings import get_settings
 
         settings = get_settings()
@@ -4662,41 +4689,45 @@ class LianxinBridge:
         from utils.settings import get_settings
 
         if not isinstance(payload, dict):
-            raise ValueError("桌宠设置格式错误")
+            raise ValueError("Live2D 设置格式错误")
         values = payload.get("values") or {}
         triggers = payload.get("triggers") or {}
         if not isinstance(values, dict) or not isinstance(triggers, dict):
-            raise ValueError("桌宠设置格式错误")
+            raise ValueError("Live2D 设置格式错误")
         validated: dict[str, object] = {}
         for name, value in values.items():
             if name in _PET_SETTINGS_INT_RANGES:
                 low, high = _PET_SETTINGS_INT_RANGES[name]
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
-                    raise ValueError(f"桌宠设置项 {name} 需要整数")
+                    raise ValueError(f"Live2D 设置项 {name} 需要整数")
                 if not low <= int(value) <= high:
-                    raise ValueError(f"桌宠设置项 {name} 超出范围 {low}-{high}")
+                    raise ValueError(f"Live2D 设置项 {name} 超出范围 {low}-{high}")
                 validated[name] = int(value)
             elif name in _PET_SETTINGS_BOOLS:
                 if not isinstance(value, bool):
-                    raise ValueError(f"桌宠设置项 {name} 需要布尔值")
+                    raise ValueError(f"Live2D 设置项 {name} 需要布尔值")
                 validated[name] = value
             elif name in _PET_SETTINGS_DELEGATES:
                 if not isinstance(value, str) or value.lower() not in ("cpu", "gpu"):
-                    raise ValueError(f"桌宠设置项 {name} 需要 cpu 或 gpu")
+                    raise ValueError(f"Live2D 设置项 {name} 需要 cpu 或 gpu")
                 validated[name] = value.lower()
             else:
-                raise ValueError(f"不支持的桌宠设置项：{name}")
+                raise ValueError(f"不支持的Live2D 设置项：{name}")
         allowed_states = {value for value, _ in SELECTABLE_STATES}
         validated_triggers: dict[str, str] = {}
         for key, value in triggers.items():
             if key not in DEFAULT_TRIGGERS:
-                raise ValueError(f"不支持的桌宠触发项：{key}")
+                raise ValueError(f"不支持的Live2D 触发项：{key}")
             if not isinstance(value, str) or value not in allowed_states:
-                raise ValueError(f"桌宠触发项 {key} 的动作无效")
+                raise ValueError(f"Live2D 触发项 {key} 的动作无效")
             validated_triggers[key] = value
         settings = get_settings()
+        if validated.get("live2dInteractionLanguage") is False:
+            self._interaction.interrupt()
         for name, value in validated.items():
             setattr(settings, _PET_SETTINGS_FIELDS[name], value)
+        if validated.get("live2dTouchMemory") is False:
+            self._touches.clear_memory()
         if validated_triggers:
             merged = {**(settings.galgame_action_triggers or {}), **validated_triggers}
             settings.galgame_action_triggers = {
@@ -4707,18 +4738,18 @@ class LianxinBridge:
 
     def pet_behavior(self, payload: dict) -> dict:
         from utils.pet_behavior import (
-            DEFAULT_TRIGGERS, EMOTION_TRIGGER_KEYS, STATE_INTERVALS,
+            DEFAULT_TRIGGERS, EMOTION_TRIGGER_KEYS, LIVE2D_STATES,
             emotion_for_text, state_for_emotion, state_for_event,
         )
         from utils.settings import get_settings
 
         if not isinstance(payload, dict):
-            raise ValueError("桌宠行为请求格式错误")
+            raise ValueError("Live2D 行为请求格式错误")
         triggers = dict(DEFAULT_TRIGGERS)
         saved = get_settings().galgame_action_triggers or {}
         if isinstance(saved, dict):
             for key, value in saved.items():
-                if key in triggers and isinstance(value, str) and value in STATE_INTERVALS:
+                if key in triggers and isinstance(value, str) and value in LIVE2D_STATES:
                     triggers[key] = value
         event = str(payload.get("event") or "")
         if event == "emotion":
@@ -4733,7 +4764,7 @@ class LianxinBridge:
             return {"emotion": emotion, "state": state_for_emotion(emotion, triggers)}
         if event == "manual":
             state = str(payload.get("state") or "")
-            if state not in STATE_INTERVALS:
+            if state not in LIVE2D_STATES:
                 raise ValueError("无效的动作状态")
             return {"emotion": "", "state": state}
         if event == "live2d_cue":
@@ -4744,7 +4775,7 @@ class LianxinBridge:
                 str(payload.get("replyText") or ""),
                 affect=take_turn_affect(user_text),
             )}
-        raise ValueError("无效的桌宠行为事件")
+        raise ValueError("无效的Live2D 行为事件")
 
     def pet_events(self, after=0) -> dict:
         try:
@@ -6235,23 +6266,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _pet_asset(self, rel: str):
-        from utils.pet_behavior import STATE_INTERVALS
-
-        parts = [part for part in str(rel or "").split("/") if part]
-        if len(parts) != 2:
-            return self._send({"error": "pet asset not found"}, 404)
-        state, name = parts
-        if state not in STATE_INTERVALS or not (
-            name.startswith("frame_") and name.endswith(".png") and name[6:-4].isdigit()
-        ):
-            return self._send({"error": "pet asset not found"}, 404)
-        root = (Path(__file__).resolve().parent / "gui" / "galgame" / "assets" / "animations" / state).resolve()
-        target = (root / name).resolve()
-        if root not in target.parents or not target.is_file():
-            return self._send({"error": "pet asset not found"}, 404)
-        self._send_file(target, "image/png")
-
     def _live2d_mesh_page(self):
         from utils.live2d_assets import PLAYER_DIR, load_mesh_config
 
@@ -6869,15 +6883,11 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qs(urlparse(self.path).query)
                 ids = (query.get("ids") or [""])[0]
                 return self._send(bridge.memory_constellation_messages(ids))
-            if path == "/api/pet/manifest":
-                return self._send(bridge.pet_manifest())
             if path == "/api/pet/settings":
                 return self._send(bridge.pet_settings_state())
             if path == "/api/pet/events":
                 query = parse_qs(urlparse(self.path).query)
                 return self._send(bridge.pet_events((query.get("after") or ["0"])[0]))
-            if path.startswith("/api/pet/assets/animations/"):
-                return self._pet_asset(path[len("/api/pet/assets/animations/"):])
             if path == "/api/live2d/html":
                 return self._live2d_page()
             if path == "/api/live2d/mesh/app.js":
@@ -7316,8 +7326,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(bridge.time_capsule_rpc(str(body.get("method", "")), body.get("args", [])))
 
 
+            if path.startswith("/api/pet/live2d/") or path == "/api/pet/settings":
+                from brain.decision_settings import trusted_origin
+                if not trusted_origin(self.headers.get("Origin", "")):
+                    return self._send({"error": "untrusted_live2d_origin"}, 403)
             if path == "/api/pet/settings":
                 return self._send(bridge.save_pet_settings(body))
+            if path == "/api/pet/live2d/touch":
+                return self._send(bridge.record_live2d_touch(body))
+            if path == "/api/pet/live2d/clear":
+                if body.get("confirm") is not True:
+                    raise ValueError("请确认清除 Live2D 记录")
+                bridge._interaction.interrupt()
+                bridge._touches.clear_all()
+                return self._send({"ok": True})
+            if path == "/api/pet/live2d/interaction":
+                return self._send(bridge.live2d_interaction(body))
             if path == "/api/pet/behavior":
                 return self._send(bridge.pet_behavior(body))
             if path == "/api/memory-panel/save":
@@ -7368,37 +7392,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _desktop_hotkey_trigger():
-    """Toggle the desktop pet mode at bottom-right; ask the new UI to open it if not running."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.windll.user32
-        title = "\u83b2\u5fc3 - \u684c\u5ba0\u6a21\u5f0f"
-        hwnd = user32.FindWindowW(None, title)
-        if hwnd:
-            dlg = user32.FindWindowW(None, "\u83b2\u5fc3 - \u5bf9\u8bdd")
-            if user32.IsWindowVisible(hwnd):
-                user32.ShowWindow(hwnd, 0)
-                if dlg:
-                    user32.ShowWindow(dlg, 0)
-            else:
-                if dlg:
-                    user32.ShowWindow(dlg, 5)
-                user32.ShowWindow(hwnd, 5)
-                rect = wintypes.RECT()
-                user32.GetWindowRect(hwnd, ctypes.byref(rect))
-                w = rect.right - rect.left
-                h = rect.bottom - rect.top
-                sw = user32.GetSystemMetrics(0)
-                sh = user32.GetSystemMetrics(1)
-                x = max(0, sw - w - 40)
-                y = max(0, sh - h - 60)
-                user32.SetWindowPos(hwnd, -1, x, y, 0, 0, 0x0001 | 0x0010 | 0x0040)
-        else:
-            # 新版 Tauri 界面在运行：由主窗口轮询 petOpenRequest 打开/切换桌宠。
-            request_pet_open()
-    except Exception as exc:
-        bridge_log.log("热键", f"热键触发错误: {exc}")
+    # 由主窗口统一切换 Live2D 和聊天面板，保留用户调整的位置。
+    request_pet_open()
 
 
 def _start_desktop_hotkey():

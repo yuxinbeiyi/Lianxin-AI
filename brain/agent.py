@@ -465,7 +465,11 @@ def should_adopt_cleaned_content(cleaned: str, *, stripped: bool,
         return False
     if not str(cleaned or "").strip():
         return False
-    return not still_has_protocol
+    if still_has_protocol:
+        return False
+    text = re.sub(r"https?://[^\s]+", "", str(cleaned)).strip()
+    text = re.sub(r"[\s\d.,:：;；/()（）\[\]{}!?！？]+", "", text)
+    return bool(text) and text not in ("下面是结果", "以下是结果", "正在搜索", "搜索中")
 
 
 def classify_round_progress(*, has_content: bool, new_evidence: bool,
@@ -5078,6 +5082,7 @@ class AgentCore:
                             f"本轮尚未成功调用 {required_tool}，刚才的文字不是最终回复。"
                             f"现在必须使用原生工具调用 {required_tool} 执行用户请求；"
                             "不要回复‘收到’‘马上’‘我去查’等执行承诺。"
+                            + ("读取网页必须使用 url 参数，选择用户提供或本轮搜索结果中的原始 HTTP(S) 链接，不能用 query 代替。" if required_tool == "fetch_webpage" else "")
                         ),
                     })
                     continue

@@ -85,7 +85,7 @@ import { CapabilityPanel } from "./components/CapabilityPanel";
 import { SttPanel } from "./components/SttPanel";
 import { SoundPanel } from "./components/SoundPanel";
 import { NetworkPanel } from "./components/NetworkPanel";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { applyPreferredTool, CAPABILITY_TOOL_EVENT } from "./utils/capabilityWindow";
 import { DecisionPanel } from "./components/DecisionPanel";
 import { ExecutionPanel } from "./components/ExecutionPanel";
@@ -94,6 +94,7 @@ import { TimeCapsuleWorkspace } from "./components/TimeCapsuleWorkspace";
 import { MusicWorkspace } from "./components/MusicWorkspace";
 import { VideoCallPanel } from "./components/VideoCallPanel";
 import { BilibiliMessageLine } from "./components/BilibiliMessageLine";
+import { MessageContent } from "./components/MessageContent";
 import { VisionPanel } from "./components/VisionPanel";
 import { openVisionWindow } from "./utils/visionWindow";
 import { isSettingsWindowId, openSettingsWindow } from "./utils/settingsWindow";
@@ -494,10 +495,6 @@ function TopBar({
           <Video size={16} />
           视频通话
         </button>
-        <button className="mode-button" onClick={() => onLegacy("galgame")}>
-          <Sparkles size={16} />
-          桌宠模式
-        </button>
         <button className="mode-button" onClick={() => onLegacy("live2d")}>
           <Sparkles size={16} />
           莲心 Live2D
@@ -824,7 +821,7 @@ function MessageItem({
             <div
               className={`message-bubble ${message.role === "user" ? "user-bubble" : ""}`}
             >
-              {message.content.split("\n").map((line, index) => (
+              {message.role === "assistant" ? <MessageContent text={message.content} /> : message.content.split("\n").map((line, index) => (
                 <p key={`${message.id}-text-${index}`}><BilibiliMessageLine text={line} /></p>
               ))}
             </div>
@@ -910,7 +907,7 @@ function MessageItem({
             onContextMenu?.(event, message);
           }}
         >
-          {message.content.split("\n").map((line, index) => (
+          {message.role === "assistant" ? <MessageContent text={message.content} /> : message.content.split("\n").map((line, index) => (
             <p key={`${message.id}-${index}`}
               className={line.startsWith("莲心在 B 站视频《") ? "bili-comment-notice" : undefined}
               role={line.startsWith("莲心在 B 站视频《") ? "status" : undefined}
@@ -2416,7 +2413,7 @@ export function App() {
       window.clearInterval(timer);
     };
   }, [busy]);
-  // 工具信息栏数据源：不论谁发起的对话（主界面 / 桌宠 / 主动消息），
+  // 工具信息栏数据源：不论谁发起的对话（主界面 / Live2D / 主动消息），
   // 工具调用都会写进后端共享事件流，这里轮询增量合并。
   const applyToolEvents = useCallback((events: ToolActivityEvent[]) => {
     setToolBlocks((current) => {
@@ -3208,6 +3205,7 @@ export function App() {
     const turnGeneration = ++turnGenerationRef.current;
     cancelSegments();
     pendingSendsRef.current += 1;
+    void emit("live2d-chat-start").catch(() => undefined);
     setBusy(true);
     const queuedSession = sessionIdRef.current;
     const queuedEpoch = sendEpochRef.current;
@@ -3308,15 +3306,8 @@ export function App() {
     void openSettingsWindow(next).then((opened) => setPanel(opened ? "none" : next));
   };
   const openLegacy = (feature: LegacyFeature) => {
-    // 桌宠与 Live2D 已迁移为原生 Tauri 窗口，不再调用旧版启动器。
-    if (feature === "galgame") {
-      void openPetMode("sprite").then((opened) => {
-        if (!opened) window.alert("请在桌面版莲心中使用桌宠模式");
-      });
-      return;
-    }
     if (feature === "live2d") {
-      void openPetMode("live2d").then((opened) => {
+      void openPetMode().then((opened) => {
         if (!opened) window.alert("请在桌面版莲心中使用莲心 Live2D");
       });
       return;
@@ -3366,6 +3357,8 @@ export function App() {
       return;
     }
     if (feature === "video-call") {
+      void emit("live2d-chat-start").catch(() => undefined);
+      void emit("pet-suppress-autoshow", { suppressed: true }).catch(() => undefined);
       setPanel("video-call");
       return;
     }
@@ -3632,7 +3625,11 @@ export function App() {
     return (
       <VideoCallPanel
         ttsNotice={ttsNotice}
-        onClose={() => { setVoiceActive(false); setPanel("none"); }}
+        onClose={() => {
+          void emit("pet-suppress-autoshow", { suppressed: false }).catch(() => undefined);
+          setVoiceActive(false);
+          setPanel("none");
+        }}
         userAvatar={avatar.userDataUrl}
       />
     );

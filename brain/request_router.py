@@ -356,6 +356,15 @@ def required_execution_tool(route: RequestRoute, available_tool_names: Iterable[
         if github_tool in available:
             return github_tool
 
+    # D3's domain suggestions expand available capabilities, not user intent.
+    explicit = classify_request(request_text)
+    web_caps = {"browser", "web_fetch", "web_search", "web_research"}
+    if (route.reason.find("用户从界面") < 0 and request_text
+            and "web_search" in explicit.capabilities
+            and not explicit.capabilities & {"browser", "web_fetch", "web_research"}):
+        route = RequestRoute(route.mode, (route.capabilities - web_caps) |
+                             (explicit.capabilities & web_caps), route.reason)
+
     # 复合任务的第一步永远是搜索。后续步骤由 WebResearchTaskState
     # 根据搜索结果和目标模式切换，不在这里提前固定浏览器动作。
     if "web_research" in route.capabilities and "web_search" in available:

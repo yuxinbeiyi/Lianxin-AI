@@ -23,13 +23,15 @@ _DEFAULT_SETTINGS = {
     "galgame_panel_width": 360,          # Galgame 对话面板初始宽度（像素）
     "galgame_panel_height": 300,         # Galgame 对话面板初始高度（像素）
     "galgame_panel_opacity": 92,         # Galgame 对话面板透明度（%）
-    "galgame_sprite_scale": 100,         # Galgame 角色精灵缩放（%，100=桌宠原比例 95x150）
-    "galgame_speaking_bounce": True,     # Galgame 说话时弹跳动画
-    "galgame_auto_show_dialog": True,    # 桌宠收到莲心消息时自动显示对话框
+    "galgame_sprite_scale": 100,         # Live2D 角色缩放百分比，沿用旧配置键
+    "galgame_auto_show_dialog": True,    # Live2D 收到莲心消息时自动显示对话框
     "galgame_face_delegate": "cpu",      # Live2D 摄像头面部推理后端："cpu" / "gpu"
     "galgame_face_mimic_gain": 150,      # Live2D 摄像头模仿幅度（%，50~300）
     "galgame_live2d_tracking_range": 420,  # Live2D 鼠标追踪距离（窗口外可扩展像素，0~3000；420=原默认值）
     "galgame_live2d_bubbles": True,      # Live2D 头顶符号气泡：随动作/情绪自动显示
+    "galgame_live2d_interaction_language": False,
+    "galgame_live2d_touch_memory": True,
+    "galgame_live2d_touch_stats": True,
     "galgame_live2d_chat_feedback": True,  # Live2D 对话时表情反馈：按话题触发脸红/害羞
     "galgame_action_triggers": {         # Galgame 行为动作触发：事件 → 动画状态
         "thinking": "think",
@@ -224,15 +226,6 @@ class SettingsManager:
         self.save()
 
     @property
-    def galgame_speaking_bounce(self) -> bool:
-        return self._settings.get("galgame_speaking_bounce", True)
-
-    @galgame_speaking_bounce.setter
-    def galgame_speaking_bounce(self, val: bool):
-        self._settings["galgame_speaking_bounce"] = bool(val)
-        self.save()
-
-    @property
     def galgame_auto_show_dialog(self) -> bool:
         return self._settings.get("galgame_auto_show_dialog", True)
 
@@ -292,6 +285,33 @@ class SettingsManager:
     @galgame_live2d_chat_feedback.setter
     def galgame_live2d_chat_feedback(self, val: bool):
         self._settings["galgame_live2d_chat_feedback"] = bool(val)
+        self.save()
+
+    @property
+    def galgame_live2d_interaction_language(self) -> bool:
+        return bool(self._settings.get("galgame_live2d_interaction_language", False))
+
+    @galgame_live2d_interaction_language.setter
+    def galgame_live2d_interaction_language(self, val: bool):
+        self._settings["galgame_live2d_interaction_language"] = bool(val)
+        self.save()
+
+    @property
+    def galgame_live2d_touch_memory(self) -> bool:
+        return bool(self._settings.get("galgame_live2d_touch_memory", True))
+
+    @galgame_live2d_touch_memory.setter
+    def galgame_live2d_touch_memory(self, val: bool):
+        self._settings["galgame_live2d_touch_memory"] = bool(val)
+        self.save()
+
+    @property
+    def galgame_live2d_touch_stats(self) -> bool:
+        return bool(self._settings.get("galgame_live2d_touch_stats", True))
+
+    @galgame_live2d_touch_stats.setter
+    def galgame_live2d_touch_stats(self, val: bool):
+        self._settings["galgame_live2d_touch_stats"] = bool(val)
         self.save()
 
     @property

@@ -48,7 +48,7 @@ function weeklyData() {
     const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index);
     const key = `${date.getFullYear()}-${twoDigit(date.getMonth() + 1)}-${twoDigit(date.getDate())}`;
     const row = lookup[key] || {};
-    return { date: key, label: `${date.getMonth() + 1}/${date.getDate()}`, interactions: Number(row.active_events || 0), presence: Number(row.presence_seconds || 0) };
+    return { date: key, label: `${date.getMonth() + 1}/${date.getDate()}`, interactions: Number(row.active_events || 0) + Number(row.touch_count || 0), presence: Number(row.presence_seconds || 0) };
   });
 }
 function recentEvents() {
@@ -127,6 +127,89 @@ function drawWeeklyChart() {
 }
 function toast(message) { const node = document.createElement('div'); node.className = 'unlock-toast'; node.innerHTML = `<div><b>${esc(message)}</b></div>`; document.body.appendChild(node); setTimeout(() => node.remove(), 4200); }
 function showUnlocks() { const fresh = state.new_unlocks || []; if (!fresh.length || !bridge) return; const toastNode = document.createElement('div'); toastNode.className = 'unlock-toast'; toastNode.innerHTML = `<span>${art[fresh[0].art] || '◔'}</span><div><b>拾起一枚贝壳</b><p>${esc(fresh[0].title)}${fresh.length > 1 ? `，还有 ${fresh.length - 1} 枚新回忆` : ''}</p></div>`; document.body.appendChild(toastNode); setTimeout(() => toastNode.remove(), 5200); bridge.mark_unlocks_read(JSON.stringify(fresh.map(item => item.id))); state.new_unlocks = []; }
+let touchPeriod = 1;
+let touchPart = "";
+const touchRegions = [
+  ["头顶", 49, 10, ["head"]], ["马尾", 23, 38, ["ponytail"]],
+  ["眼睛", 51, 23, ["leftEye", "rightEye"]], ["耳朵", 64, 24, ["ear"]],
+  ["嘴巴", 50, 29, ["mouth"]], ["领带", 51, 41, ["tie"]],
+  ["躯干", 46, 57, ["chest", "belly", "torso", "waist", "body"]],
+  ["左手", 16, 92, ["leftHand"]], ["右手", 84, 92, ["rightHand"]],
+  ["腿部", 49, 84, ["inner", "leg"]],
+];
+const gestureNames = {tap:"轻点", double:"双击", hold:"摸头", rapid:"连戳"};
+const touchSeconds = ms => (ms / 1000).toFixed(1) + " 秒";
+const regionName = id => touchRegions.find(r => r[3].includes(id))?.[0] || "身体";
+
+function renderTouches(node) {
+  const d = state.live2d?.[touchPeriod];
+  if (!d) return;
+  const regions = touchRegions.map(([label,x,y,ids]) => {
+    const region = {label,x,y,n:0,duration:0,reactions:{},gestures:{}};
+    for (const id of ids) {
+      const part = d.parts[id];
+      if (!part) continue;
+      region.n += part.n;
+      region.duration += part.duration;
+      for (const key of ["gestures","reactions"]) {
+        for (const [name,n] of Object.entries(part[key])) region[key][name] = (region[key][name] || 0) + n;
+      }
+    }
+    return region;
+  }).filter(r => r.n).sort((a,b) => b.n - a.n);
+  const peak = Math.max(1,...d.hours);
+  const heading = [["有效互动", d.total + " 次"], ["互动片段", d.episodes + " 段"],
+                   ["摸头时长",touchSeconds(d.duration)], ["原始点击", d.clicks + " 下"]];
+  node.innerHTML = `<div class="touch-head"><h3>Live2D 互动</h3><div class="touch-tabs">${[1,7,30].map(n =>
+    `<button data-period="${n}" aria-pressed="${n===touchPeriod}">${n===1?"今日":"近 "+n+" 天"}</button>`).join("")}</div></div>
+    <div class="touch-totals">${heading.map(([name,value])=>`<div><span>${name}</span><strong>${value}</strong></div>`).join("")}</div>
+    ${d.total ? `<div class="touch-layout">
+      <div class="touch-figure"><div class="touch-portrait">
+        <img src="/api/live2d/mesh/avatar/source.png" alt="莲心互动部位分布">
+        ${regions.map((r,i)=>`<button data-region="${i}" style="left:${r.x}%;top:${r.y}%;--heat:${r.n/regions[0].n};--tone:${r.n===regions[0].n && regions.length>1 && r.n>regions.at(-1).n ? "#bc792d" : r.n/regions[0].n>0.5 ? "#338f93" : "#7cb9bc"}" aria-label="${r.label}，${r.n}次"></button>`).join("")}
+      </div></div>
+      <div class="touch-detail">
+        <div class="touch-tabs">${regions.map((r,i)=>`<button data-region="${i}">${r.label} ${r.n}</button>`).join("")}</div>
+        <div class="touch-selected"></div>
+        <h4>全部互动方式</h4>
+        ${Object.entries(gestureNames).map(([g,name])=>`<div class="touch-bar"><span>${name}</span><i><b style="width:${100*(d.gestures[g]||0)/d.total}%"></b></i><span>${d.gestures[g]||0} 次</span></div>`).join("")}
+        <h4>按小时分布</h4>
+        <div class="touch-hours">${d.hours.map((n,i)=>`<i title="${i} 时 · ${n} 次" style="height:${n?Math.max(5,n/peak*100):2}%"></i>`).join("")}</div>
+        <div class="touch-axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+      </div></div>
+      <h4>最近互动片段</h4>${d.recent.map(e=>{
+        const first=regionName(e.first_part), last=regionName(e.last_part);
+        const span=e.n>1 ? Math.max(0, Math.round((Date.parse(e.end)-Date.parse(e.start))/1000)) : 0;
+        return `<div class="touch-row"><time>${esc(e.start.slice(5,16).replace("T"," "))}</time>
+          <span>${first}${first!==last?" → "+last:""}${e.waking?" · 唤醒莲心":""}${e.thinking?" · 思考中":""}</span>
+          <span>${e.n} 次${span?" · 跨度 "+span+" 秒":""}${e.duration?" · 摸头 "+touchSeconds(e.duration):""}</span></div>`;
+      }).join("")}` : '<p class="touch-empty">这段时间还没有记录。打开 Live2D，轻点莲心或长按头顶试试。可在 Live2D 设置中管理本地统计。</p>'}
+    <p class="label">双击和连续四下各计一次互动，长按单独计时。间隔超过 60 秒或跨日开始新片段。</p>`;
+  node.querySelectorAll("[data-period]").forEach(button => button.onclick = () => {
+    touchPeriod = Number(button.dataset.period);
+    renderTouches(node);
+    node.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+  });
+  if (!regions.length) return;
+  node.querySelector(".touch-portrait img").onerror = () => {
+    node.querySelector(".touch-figure").hidden = true;
+    node.querySelector(".touch-layout").style.gridTemplateColumns = "1fr";
+  };
+  function select(r) {
+    touchPart = r.label;
+    node.querySelectorAll("[data-region]").forEach(b => b.setAttribute("aria-pressed", String(regions[b.dataset.region] === r)));
+    const actions = Object.entries(r.gestures).map(([k,n])=>gestureNames[k]+" "+n+" 次");
+    const reactions = Object.entries(r.reactions).filter(([k])=>k !== "动作冷却").sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k])=>k);
+    node.querySelector(".touch-selected").innerHTML = `<strong>${r.label} · ${r.n} 次</strong>
+      <div>${actions.join("　")}${r.duration?" · "+touchSeconds(r.duration):""}</div>
+      <div>${reactions.length?"动作　"+esc(reactions.join("、")):""}</div>`;
+  }
+  node.querySelectorAll("[data-region]").forEach(b => {
+    b.onmouseenter = b.onfocus = b.onclick = () => select(regions[b.dataset.region]);
+  });
+  select(regions.find(r=>r.label===touchPart) || regions[0]);
+}
+
 function mountAvatarEcho() {
   const weekly = document.querySelector('.weekly-card');
   if (!weekly || document.querySelector('.avatar-echo-card')) return;
@@ -137,7 +220,11 @@ function mountAvatarEcho() {
   ];
   const node = document.createElement('section');
   node.className = 'card avatar-echo-card';
-  node.innerHTML = `<div class="section-heading"><div><h2 class="section-title">互动回声</h2><p class="label">每一次靠近，都留下了一点回应。</p></div><span class="label">累计互动</span></div><div class="avatar-echo-grid">${items.map(([key, label]) => `<div class="avatar-echo-item"><span>${label}</span><b>${Number(source[key] || 0)}</b></div>`).join('')}</div>`;
+  node.innerHTML = `<div class="section-heading"><div><h2 class="section-title">互动回声</h2><p class="label">每一次靠近，都留下了一点回应。</p></div><span class="label">头像互动 · 累计</span></div><div class="avatar-echo-grid">${items.map(([key, label]) => `<div class="avatar-echo-item"><span>${label}</span><b>${Number(source[key] || 0)}</b></div>`).join('')}</div>`;
+  const touches = document.createElement("div");
+  touches.className = "touch-report";
+  node.appendChild(touches);
+  renderTouches(touches);
   weekly.parentNode.insertBefore(node, weekly);
   const visual = state.visual_stats || {};
   const counts = visual.gesture_counts || {};

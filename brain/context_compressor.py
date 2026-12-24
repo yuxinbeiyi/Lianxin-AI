@@ -253,6 +253,14 @@ _DSML_REGION_RE = re.compile(
     r"<\s*/?\s*｜DSML｜\s*function_calls\s*>.*?(?:<\s*/?\s*｜DSML｜\s*function_calls\s*>|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
+_DSML_INVOKE_RE = re.compile(
+    r"<\s*｜DSML｜\s*invoke\b[^>]*>.*?(?:<\s*/\s*｜DSML｜\s*invoke\s*>|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+_DSML_PARAMETER_RE = re.compile(
+    r"<\s*｜DSML｜\s*parameter\b[^>]*>.*?(?:<\s*/\s*｜DSML｜\s*parameter\s*>|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
 _DSML_TAG_RE = re.compile(r"<\s*/?\s*｜DSML｜[^>\n]*>")
 _DSML_ORPHAN_RE = re.compile(
     r"^\s*(?:function_calls?|invoke|parameter)\b[^>\n]*>",
@@ -279,9 +287,11 @@ def strip_textual_tool_protocol(content: Any, *, tool_names=None) -> tuple[str, 
     def _drop_block(block: str) -> bool:
         if not tool_names:
             return True
-        return not any(name and name in block for name in tool_names)
+        return any(name and name in block for name in tool_names)
 
     cleaned = _DSML_REGION_RE.sub("", text)
+    cleaned = _DSML_INVOKE_RE.sub("", cleaned)
+    cleaned = _DSML_PARAMETER_RE.sub("", cleaned)
     cleaned = _DSML_TAG_RE.sub("", cleaned)
     cleaned = _DSML_ORPHAN_RE.sub("", cleaned)
     cleaned = _TOOL_TOKEN_RE.sub("", cleaned)

@@ -1,20 +1,15 @@
-"""Qt-free pet behaviour definitions shared by the PyQt galgame windows and the new native pet windows."""
+"""Live2D 行为与表情映射。"""
 
 from __future__ import annotations
 
 import re
 
-# 动画状态 → 帧间隔（毫秒），与桌宠保持一致
-STATE_INTERVALS: dict[str, int] = {
-    "idle": 220, "sit": 300, "sleep": 420, "happy": 180,
-    "study": 260, "think": 260, "walk_left": 120, "walk_right": 120,
-}
-
-# 可在设置面板里选择的动作状态（不含左右移动，移动由菜单单独控制）
 SELECTABLE_STATES: tuple[tuple[str, str], ...] = (
     ("idle", "待机"), ("sit", "坐下"), ("sleep", "睡眠"),
     ("happy", "开心"), ("study", "学习"), ("think", "思考"),
 )
+
+LIVE2D_STATES = frozenset(key for key, _ in SELECTABLE_STATES)
 
 # 情绪名称 → 设置里的触发键（行为动作触发配置）
 EMOTION_TRIGGER_KEYS: dict[str, str] = {
@@ -68,7 +63,7 @@ _EMOTION_PATTERNS: list[tuple[str, str]] = [
 
 
 def valid_state(state: str, fallback: str = "idle") -> str:
-    return state if state in STATE_INTERVALS else fallback
+    return state if state in LIVE2D_STATES else fallback
 
 
 def emotion_for_text(text: str) -> str:

@@ -105,17 +105,18 @@ class WebResearchTaskState:
         return None
 
     def record(self, name: str, result: str, *, is_error: bool = False) -> None:
+        normalized = str(result or "").lower()
+        failed = is_error or any(token in normalized for token in (
+            "搜索失败", "抓取失败", "调用失败", "网络请求未成功", "参数错误", "tool error", "timeout", "error:",
+        ))
         self.steps.append({
             "tool": name,
             "phase": self.phase,
-            "ok": not is_error,
+            "ok": not failed,
             "preview": str(result or "")[:300],
             "at": time.time(),
         })
-        normalized = str(result or "").lower()
-        if is_error or any(token in normalized for token in (
-            "搜索失败", "抓取失败", "调用失败", "tool error", "timeout", "error:",
-        )):
+        if failed:
             return
         if self.phase == "search" and name == "web_search":
             self.search_count += 1

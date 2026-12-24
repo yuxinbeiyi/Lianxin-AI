@@ -414,7 +414,7 @@ export type LegacyFeature =
   | "ripple" | "persona" | "memory-constellation" | "prism-memory"
   | "history" | "note" | "proactive" | "alarm" | "reminder"
   | "settings" | "api" | "network" | "capability" | "vision" | "voice-stt" | "sound"
-  | "qq" | "wechat" | "study-room" | "time-capsule" | "data-tide" | "camera" | "galgame" | "live2d"
+  | "qq" | "wechat" | "study-room" | "time-capsule" | "data-tide" | "camera" | "live2d"
   | "video-call";
 
 export type VisionState = {
@@ -595,23 +595,19 @@ export type MemoryDiagnostics = {
   health: MemoryPanelState["health"];
 };
 
-export type PetStateDef = { id: string; label: string; interval: number; frames: string[]; selectable: boolean };
-export type PetManifest = {
-  frameSize: [number, number];
-  states: PetStateDef[];
-  selectableStates: Array<{ id: string; label: string }>;
-  triggerItems: Array<{ key: string; label: string }>;
-  defaultTriggers: Record<string, string>;
-};
+export type Interaction = { id: string; part: string; gesture: string; reaction: string; count: number; waking: boolean };
 export type PetSettingsValues = {
   fontSize: number; fontBold: boolean; typingSpeed: number;
   panelWidth: number; panelHeight: number; panelOpacity: number;
-  spriteScale: number; speakingBounce: boolean; autoShowDialog: boolean;
+  spriteScale: number; autoShowDialog: boolean;
   faceDelegate: "cpu" | "gpu";
   faceMimicGain: number;
   live2dTrackingRange: number;
   live2dBubbles: boolean;
   live2dChatFeedback: boolean;
+  live2dInteractionLanguage: boolean;
+  live2dTouchMemory: boolean;
+  live2dTouchStats: boolean;
 };
 export type PetSettingsState = {
   values: PetSettingsValues;
@@ -740,7 +736,11 @@ export const lianxinApi = {
   memoryPanelStateEvents: (id: number) => request<{ events: MemoryStateEvent[] }>(`/memory-panel/state-events?id=${id}`),
   memoryPanelDiagnostics: (params: { limit?: number; persona?: string; channel?: string } = {}) => request<MemoryDiagnostics>(`/memory-panel/diagnostics?limit=${params.limit ?? 150}&persona=${encodeURIComponent(params.persona ?? "")}&channel=${encodeURIComponent(params.channel ?? "")}`),
   memoryPanelTrace: (id: string) => request<{ events: Array<Record<string, unknown>> }>(`/memory-panel/trace?id=${encodeURIComponent(id)}`),
-  petManifest: () => request<PetManifest>("/pet/manifest"),
+  recordTouch: (event: Interaction & { duration: number; thinking: boolean; replaces: string[] }) =>
+    request("/pet/live2d/touch", { method: "POST", body: JSON.stringify(event) }),
+  clearTouches: () => request("/pet/live2d/clear", { method: "POST", body: JSON.stringify({ confirm: true }) }),
+  interact: (event: Interaction, signal: AbortSignal) =>
+    request<{ text: string }>("/pet/live2d/interaction", { method: "POST", body: JSON.stringify(event), signal }),
   petSettings: () => request<PetSettingsState>("/pet/settings"),
   savePetSettings: (payload: { values?: Partial<PetSettingsValues>; triggers?: Record<string, string> }) => request<PetSettingsState>("/pet/settings", { method: "POST", body: JSON.stringify(payload) }),
   petBehavior: (payload: PetBehaviorEvent) => request<PetBehaviorResult>("/pet/behavior", { method: "POST", body: JSON.stringify(payload) }),

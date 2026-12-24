@@ -1,3 +1,4 @@
+import { MessageContent } from "./MessageContent";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, CameraOff, Mic, MicOff, PhoneOff, Volume2, VolumeX, X } from "lucide-react";
 import "./VideoCallPanel.css";
@@ -488,10 +489,10 @@ export function VideoCallPanel({ onClose, userAvatar, ttsNotice }: { ttsNotice?:
         </details>}
         <div role="log" ref={log}>
           {!events.length && <p>打开摄像头后，可以打字问我「我手里拿着什么？」</p>}
-          {events.map((e,i) => <p key={i} className={e.type === "user" || e.type === "voice.transcript" ? "mine" : ""}>
-            {e.content}
-          </p>)}
-          {sending && (partial ? <p>{partial}</p> : <span role="status">{waitingQuestion ? "等画面连上，我就帮你看。" : "莲心正在思考…"}</span>)}
+          {events.map((e,i) => e.type === "assistant" || e.type === "voice.reply"
+            ? <div className="call-message" key={i}><MessageContent text={e.content || ""} /></div>
+            : <p key={i} className={e.type === "user" || e.type === "voice.transcript" ? "mine" : ""}>{e.content}</p>)}
+          {sending && (partial ? <MessageContent text={partial} /> : <span role="status">{waitingQuestion ? "等画面连上，我就帮你看。" : "莲心正在思考…"}</span>)}
         </div>
         <div className="call-options">
           <label><input type="checkbox" disabled={cameraOn || cameraBusy} checked={proactive} onChange={e => setProactive(e.target.checked)} /> 主动搭话（开镜头前选择）</label>

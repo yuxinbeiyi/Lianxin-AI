@@ -1,3 +1,4 @@
+import { MessageContent } from "./MessageContent";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { BookOpen, Clock3, Download, Loader2, Pin, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
 import { lianxinApi, type HistoryDetail, type HistoryJob, type HistorySession } from "../services/lianxinApi";
@@ -226,7 +227,7 @@ export function HistoryPanel({ onClose, onOpen, onChanged, chatBusy }: {
         </aside>
         <main className="history-preview" ref={preview} aria-label="历史消息预览">{detailLoading ? <div className="history-empty"><Loader2 className="history-spin" />加载消息…</div> : detail ? <>
           <div className="history-preview-heading"><h3>{highlight(detail.session.title, query)}</h3><span>{detail.session.created_at} · {detail.messages.length} 条消息 · {detail.character_count} 字符</span>{detail.session.summary && <p>{highlight(detail.session.summary, query)}</p>}</div>
-          {detail.messages.length ? detail.messages.map((message, index) => <article className={`history-message ${message.role === "user" ? "is-user" : ""}`} key={index}><header><strong>{message.role === "user" ? "主人" : message.role === "assistant" ? "莲心" : message.role}</strong><time>{message.timestamp}</time></header><div>{highlight(message.content, query)}</div></article>) : <div className="history-empty">这个会话还没有消息</div>}
+          {detail.messages.length ? detail.messages.map((message, index) => <article className={`history-message ${message.role === "user" ? "is-user" : ""}`} key={index}><header><strong>{message.role === "user" ? "主人" : message.role === "assistant" ? "莲心" : message.role}</strong><time>{message.timestamp}</time></header><div>{message.role === "assistant" ? <MessageContent text={message.content} highlight={query} /> : highlight(message.content, query)}</div></article>) : <div className="history-empty">这个会话还没有消息</div>}
         </> : <div className="history-empty"><BookOpen size={30} />从左侧选择会话查看完整内容</div>}</main>
       </div>
       <footer className="history-footer"><div className="history-actions">

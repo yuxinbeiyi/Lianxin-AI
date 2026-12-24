@@ -69,7 +69,7 @@ The project is inspired by the Endless Library setting from *Anomaly Handler*. I
 | Tools and media | Weather, files, browser automation, music, screenshots, camera input, OCR, image generation, speech, and OLED face preview |
 | VisionLab | Face recognition and enrollment, OK/thumbs-up/wave gestures, presence and posture detection, with CPU/GPU switching |
 | Voice stack | FunASR/Whisper/Volcano/Aliyun speech recognition, full-duplex interruption, Edge-TTS by default, and GPT-SoVITS fallback |
-| Desktop pet and Live2D | Transparent Tauri windows with sprite poses, movement, in-window chat, voice, Live2D expressions, pinning, and resizing |
+| Live2D | Transparent Tauri windows with mouse interactions, in-window chat, voice, Live2D expressions, pinning, and resizing |
 | Music Space | NetEase Cloud Music playback, playlists, lyrics, private roaming, local imports, and playback statistics |
 | Bilibili | Interest-tagged recommendations, history feedback, main-account comment continuation, @ replies, notification polling, and test comments |
 | Bridges | Optional QQ WebSocket and WeChat AstrBot integrations, managed from native QQ/WeChat chat panels |
@@ -80,7 +80,7 @@ The project is inspired by the Endless Library setting from *Anomaly Handler*. I
 
 ## New Management Center
 
-The new UI's primary navigation contains **chat, music, Time Capsule, Prism Memory, and Study Room**. The management center opens settings and record panels as separate native windows or embedded pages backed by the same configuration and state. Star Map, Ripple, Data Tide, Study Room, and Time Capsule pages are embedded through the backend. All formerly legacy entries, including Prism Memory, History, Notes, the desktop pet, and Live2D, now use native React/Tauri windows.
+The new UI's primary navigation contains **chat, music, Time Capsule, Prism Memory, and Study Room**. The management center opens settings and record panels as separate native windows or embedded pages backed by the same configuration and state. Star Map, Ripple, Data Tide, Study Room, and Time Capsule pages are embedded through the backend. All formerly legacy entries, including Prism Memory, History, Notes, and Live2D, now use native React/Tauri windows.
 
 | Group | Panels |
 |---|---|
@@ -116,9 +116,9 @@ Lianxin can interact with you through an independent local vision module. It rec
 
 Music Space plays from NetEase Cloud Music as its primary source, with playlists, playback control, lyrics, synchronized state, and an ambient visual presentation. It also supports importing local music, and playback duration, feedback, and track history feed local statistics used by Data Tide and proactive behavior. Private roaming continues playback based on the current atmosphere.
 
-### Desktop pet and Live2D
+### Live2D
 
-The new UI can open a frameless transparent **desktop pet window** or a **Live2D window** from the main window, with a separate light chat bubble. The pet supports idle, sit, sleep, happy, study, and think poses, left/right movement, dragging, wheel scaling, a middle-click action menu, and a right-click chat toggle; Live2D supports cursor following, head pats/taps, expressions, nodding/shaking, and speaking/thinking motions. `Ctrl+Alt+X` toggles the pet globally; transparent areas click through to the desktop, and the bubble shares chat/TTS state with the main UI. The legacy PyQt5 interface has been removed.
+Open Live2D from the main window. Middle-click to toggle chat or use `Ctrl+Alt+X` to toggle both windows. The optional right-click setting **交互反馈语言** sends touch events and brief recent context to the configured chat model. Replies appear temporarily in the chat panel without speech or history. Normal chat takes priority.
 
 ### Video and voice calls
 
@@ -138,7 +138,7 @@ flowchart TB
     D[Decision hub: chat routing / recall / memory flashback]
     T[Intent routing + tools + LiteLLM + Function Calling / ReAct]
     R[Retries + fallbacks + loop breakers + memory extraction + workflow and execution engine]
-    O[Chat + pet windows + animation + star maps + Study Room + Time Capsule + bridges + voice output]
+    O[Chat + Live2D windows + animation + star maps + Study Room + Time Capsule + bridges + voice output]
     I --> U1 --> S --> A
     A --> M
     A --> D --> T
@@ -291,7 +291,7 @@ Voice capabilities include local FunASR and Whisper, plus Volcano and Aliyun clo
 
 ![Galgame mode, vision, and browsing](assets/预览图/Galgame模式+视觉理解+网页浏览.jpg)
 
-Optional modes include the native desktop pet and Live2D windows, standby voice companionship, shoulder-mounted camera control, ESP32-CAM video streaming, and face tracking with a local face box, error vector, and pan/tilt closed loop. Hardware and browser capabilities remain opt-in and are constrained by the same permission and safety layers as other tools.
+Optional modes include the native Live2D windows, standby voice companionship, shoulder-mounted camera control, ESP32-CAM video streaming, and face tracking with a local face box, error vector, and pan/tilt closed loop. Hardware and browser capabilities remain opt-in and are constrained by the same permission and safety layers as other tools.
 
 The shoulder device can be observed and controlled through the Cloud Relay: photo capture, device status, temperature and humidity, pan/tilt commands, and the ESP32-CAM stream are exposed as separate capabilities. For same-network use, run `python tools/esp32_relay_server.py` locally and point the device at the computer's LAN address; the protocol is unchanged and no cloud relay is needed. Face tracking can run independently from the LLM after the stream is connected.
 

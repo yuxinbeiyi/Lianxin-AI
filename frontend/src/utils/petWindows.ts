@@ -2,13 +2,9 @@ import { emit } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor, primaryMonitor, type BackgroundThrottlingPolicy, type Monitor } from "@tauri-apps/api/window";
 
-export type PetMode = "sprite" | "live2d";
-
-export const PET_LABELS = { sprite: "pet-sprite", live2d: "pet-live2d", chat: "pet-chat" } as const;
-/** 标题必须和 api_server.py 热键的 FindWindowW 完全一致。 */
-export const PET_TITLES = { sprite: "莲心 - 桌宠模式", live2d: "莲心 - Live2D", chat: "莲心 - 对话" } as const;
+export const PET_LABELS = { live2d: "pet-live2d", chat: "pet-chat" } as const;
+export const PET_TITLES = { live2d: "莲心 - Live2D", chat: "莲心 - 对话" } as const;
 export const PET_DEFAULT_SIZES = {
-  sprite: { width: 110, height: 200 },
   live2d: { width: 370, height: 660 },
   chat: { width: 360, height: 300 },
 } as const;
@@ -79,20 +75,14 @@ async function workArea(): Promise<{ left: number; top: number; right: number; b
   };
 }
 
-export async function openPetMode(mode: PetMode): Promise<boolean> {
+export async function openPetMode(): Promise<boolean> {
   if (!inTauri()) return false;
-  const other = mode === "sprite" ? PET_LABELS.live2d : PET_LABELS.sprite;
-  const otherWindow = await WebviewWindow.getByLabel(other).catch(() => null);
-  if (otherWindow) await otherWindow.close().catch(() => undefined);
-
   const area = await workArea();
-  const sprite = PET_DEFAULT_SIZES.sprite;
-  const live2d = PET_DEFAULT_SIZES.live2d;
-  const size = mode === "sprite" ? sprite : live2d;
+  const size = PET_DEFAULT_SIZES.live2d;
   const petX = Math.max(area.left, area.right - size.width - 40);
   const petY = Math.max(area.top, area.bottom - size.height - 60);
   const opened = await createPetWindow(
-    PET_LABELS[mode], PET_TITLES[mode], `pet/${mode}`, size.width, size.height, petX, petY,
+    PET_LABELS.live2d, PET_TITLES.live2d, "pet/live2d", size.width, size.height, petX, petY,
   );
   if (!opened) return false;
 
@@ -105,10 +95,8 @@ export async function openPetMode(mode: PetMode): Promise<boolean> {
 
 export async function toggleActivePetMode(): Promise<boolean> {
   if (!inTauri()) return false;
-  const sprite = await WebviewWindow.getByLabel(PET_LABELS.sprite).catch(() => null);
-  const live2d = await WebviewWindow.getByLabel(PET_LABELS.live2d).catch(() => null);
-  const pet = sprite ?? live2d;
-  if (!pet) return openPetMode("sprite");
+  const pet = await WebviewWindow.getByLabel(PET_LABELS.live2d).catch(() => null);
+  if (!pet) return openPetMode();
   const visible = await pet.isVisible().catch(() => false);
   // 两个窗口各自监听 pet-set-visible，隐藏/显示保持同步；主窗口不需要额外窗口权限。
   await emit("pet-set-visible", { visible: !visible }).catch(() => undefined);

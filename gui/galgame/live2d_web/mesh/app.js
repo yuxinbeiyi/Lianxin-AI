@@ -229,6 +229,7 @@
     const duration = motionMs[id] || 2000;
     if (id === "doze") dozeUntil = now + duration;
     else dozeUntil = 0;
+    postToHost({ type: "doze", duration: Math.max(0, dozeUntil - now) });
     lastAction = now;
     lastInteraction = now;
     motionBusyUntil = now + duration;

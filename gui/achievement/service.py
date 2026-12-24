@@ -14,12 +14,29 @@ from utils.music_stats import MusicStats
 from utils.paths import get_user_data_dir
 
 
+TOUCH_COLUMNS = ("touch_count", "touch_clicks", "touch_episodes", "touch_ms",
+                 "touch_tap", "touch_double", "touch_hold", "touch_rapid",
+                 "touch_long", "touch_morning", "touch_wake", "touch_thinking", "touch_afternoon")
+
+TOUCH_BADGES = [
+    ("first", "初次触碰", "第一次与 Live2D 互动", "count", 1),
+    ("hold", "片刻停留", "持续摸头至少 3 秒", "long", 1),
+    ("morning", "清晨的问候", "早上 5 至 9 点与莲心互动", "morning", 1),
+    ("afternoon", "午后的闲暇", "午后的一段互动持续至少 30 秒", "afternoon", 1),
+    ("wake", "梦中来客", "唤醒打瞌睡的莲心", "wake", 1),
+    ("week", "小小的默契", "连续 7 天与莲心互动", "streak", 7),
+    ("month", "熟悉的身影", "累计互动 30 天", "days", 30),
+    ("year", "四季常伴", "累计互动 365 天", "days", 365),
+    ("thinking", "不经意的温柔", "在莲心思考时摸头", "thinking", 1),
+    ("explore", "探索者", "体验 3 种互动方式", "variety", 3),
+]
+
 METRIC_COLUMNS = (
     "chat_turns", "focus_completed", "focus_seconds", "capsules", "notes",
     "images", "tools", "avatar_interactions", "avatar_user_taps",
     "avatar_user_headpats", "avatar_counter_taps", "avatar_counter_headpats",
     "avatar_assistant_taps", "avatar_assistant_headpats",
-    "presence_seconds", "active_events",
+    "presence_seconds", "active_events", *TOUCH_COLUMNS,
 )
 
 AVATAR_METRIC_MAP = {
@@ -67,6 +84,15 @@ class AchievementService:
     def _ensure_schema(self):
         with self._connection() as conn:
             conn.executescript("""
+                CREATE TABLE IF NOT EXISTS live2d_events (
+                    id TEXT PRIMARY KEY, at TEXT NOT NULL, part TEXT NOT NULL, gesture TEXT NOT NULL,
+                    reaction TEXT NOT NULL, duration INTEGER NOT NULL, thinking INTEGER, waking INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS live2d_at ON live2d_events(at);
+                CREATE TABLE IF NOT EXISTS live2d_episodes (
+                    start TEXT PRIMARY KEY, end TEXT NOT NULL, n INTEGER, duration INTEGER,
+                    first_part TEXT, last_part TEXT, thinking INTEGER, waking INTEGER
+                );
                 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS unlocks (
                     achievement_id TEXT PRIMARY KEY, unlocked_at TEXT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0
@@ -231,6 +257,8 @@ class AchievementService:
             ("headpat_ten", "温柔十次", "互动回声", "用户摸莲心达到 10 次", "pearl", "avatar_user_headpats", 10, False),
             ("counter_tap_five", "莲心的回应", "互动回声", "莲心反拍用户达到 5 次", "pearl", "avatar_counter_taps", 5, True),
             ("counter_headpat_five", "被风轻轻摸过", "互动回声", "莲心反摸用户达到 5 次", "pearl", "avatar_counter_headpats", 5, True),
+            *(("live2d_" + key, title, "互动回声", desc, "pearl", "touch_" + metric, target, False)
+              for key, title, desc, metric, target in TOUCH_BADGES),
             ("avatar_duet", "双向回声", "互动回声", "用户与莲心都完成过头像互动", "pearl", "avatar_duet", 1, True),
         ]
 
@@ -375,7 +403,7 @@ class AchievementService:
             "chat": "chat_turn_completed", "focus": "focus_completed",
             "capsule": "user_diary_sealed", "tree": "tree_note_created",
             "explore": "vision_completed", "tool_called": "tool_called",
-            "avatar": "avatar_interaction",
+            "avatar": "avatar_interaction", "live2d": "live2d_touch",
         }
         selected = [category_kinds[item] for item in (categories or []) if item in category_kinds]
         if selected:
@@ -391,6 +419,108 @@ class AchievementService:
             ).fetchall()
             count = conn.execute("SELECT COUNT(*) FROM journey_entries" + where, args[:-2]).fetchone()[0]
         return {"items": [dict(row) for row in rows], "total": int(count), "offset": max(0, int(offset)), "limit": max(1, min(50, int(limit)))}
+
+    @staticmethod
+    def _touch_progress(rows):
+        totals = Counter()
+        previous = None
+        streak = 0
+        for row in rows:
+            if not row["touch_count"]:
+                continue
+            day = date.fromisoformat(row["local_date"])
+            streak = streak + 1 if previous and (day - previous).days == 1 else 1
+            previous = day
+            totals.update({k: row[k] for k in TOUCH_COLUMNS})
+            totals["touch_streak"] = max(streak, totals["touch_streak"])
+            totals["touch_days"] += 1
+        totals["touch_variety"] = sum(totals["touch_" + g] > 0 for g in ("tap", "double", "hold", "rapid"))
+        return totals
+
+    @staticmethod
+    def _expire_touches(conn):
+        for table, column, days in (("live2d_events", "at", 30), ("live2d_episodes", "end", 90)):
+            cutoff = (date.today() - timedelta(days=days-1)).isoformat()
+            conn.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))
+
+    def record_touches(self, events):
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._expire_touches(conn)
+            for e in events:
+                at, gesture, duration = e["at"], e["gesture"], e["duration"]
+                stamp, day = at.isoformat(), at.date().isoformat()
+                inserted = conn.execute("INSERT OR IGNORE INTO live2d_events VALUES(?,?,?,?,?,?,?,?)",
+                    (e["id"], stamp, e["part"], gesture, e["reaction"], duration, e["thinking"], e["waking"]))
+                if not inserted.rowcount:
+                    continue
+                last = conn.execute("SELECT * FROM live2d_episodes WHERE start<=? ORDER BY start DESC LIMIT 1",
+                                    (stamp,)).fetchone()
+                begin = max(at - timedelta(milliseconds=duration), at.replace(hour=0, minute=0, second=0, microsecond=0))
+                new = not last or last["start"][:10] != day or (begin - datetime.fromisoformat(last["end"])).total_seconds() > 60
+                if new:
+                    start = begin.isoformat()
+                    conn.execute("INSERT INTO live2d_episodes VALUES(?,?,?,?,?,?,?,?)",
+                                 (start, stamp, 1, duration, e["part"], e["part"], e["thinking"], e["waking"]))
+                else:
+                    start = last["start"]
+                    conn.execute("""UPDATE live2d_episodes SET end=max(end,?),n=n+1,duration=duration+?,
+                                 last_part=CASE WHEN end<=? THEN ? ELSE last_part END,
+                                 thinking=thinking OR ?, waking=waking OR ? WHERE start=?""",
+                                 (stamp, duration, stamp, e["part"], e["thinking"], e["waking"], start))
+                self._increment(conn, day, touch_count=1, touch_episodes=int(new), touch_ms=duration,
+                    touch_clicks={"tap":1, "double":2, "hold":0, "rapid":4}[gesture],
+                    touch_long=duration >= 3000, touch_morning=5 <= at.hour < 9, touch_wake=e["waking"],
+                    touch_thinking=e["thinking"] and gesture == "hold",
+                    touch_afternoon=12 <= at.hour < 18 and (at - datetime.fromisoformat(start)).total_seconds() >= 30,
+                    **{"touch_" + gesture: 1})
+                progress = self._touch_progress(conn.execute("SELECT * FROM daily_metrics WHERE touch_count>0 ORDER BY local_date"))
+                for i, (key, title, desc, metric, target) in enumerate(TOUCH_BADGES, 1):
+                    if progress["touch_" + metric] >= target:
+                        conn.execute("INSERT OR IGNORE INTO journey_entries VALUES(?,?,?,?,?,?,?,?)",
+                                     (-i, day, stamp, "live2d_touch", title, desc, "live2d", key))
+                        conn.execute("INSERT OR IGNORE INTO unlocks(achievement_id,unlocked_at) VALUES(?,?)",
+                                     ("live2d_" + key, stamp))
+
+    def clear_touches(self):
+        with self._connection() as conn:
+            conn.execute("DELETE FROM live2d_events")
+            conn.execute("DELETE FROM live2d_episodes")
+            conn.execute("DELETE FROM unlocks WHERE achievement_id GLOB 'live2d_*'")
+            conn.execute("DELETE FROM journey_entries WHERE kind='live2d_touch'")
+            other = [k for k in METRIC_COLUMNS if k not in TOUCH_COLUMNS]
+            conn.execute("DELETE FROM daily_metrics WHERE touch_count>0 AND " + " AND ".join(k+"=0" for k in other))
+            conn.execute("UPDATE daily_metrics SET " + ",".join(k+"=0" for k in TOUCH_COLUMNS) + " WHERE touch_count>0")
+
+    def touch_summary(self):
+        from utils.live2d_interaction import REACTIONS
+        result = {}
+        with self._connection() as conn:
+            self._expire_touches(conn)
+            for days in (1, 7, 30):
+                since = (date.today() - timedelta(days=days-1)).isoformat()
+                parts, gestures, hours = {}, Counter(), [0]*24
+                total = duration = clicks = 0
+                for row in conn.execute("""SELECT part,gesture,reaction,substr(at,12,2) AS hour,
+                        count(*) AS n,sum(duration) AS ms FROM live2d_events WHERE at>=?
+                        GROUP BY part,gesture,reaction,hour""", (since,)):
+                    n, g = row["n"], row["gesture"]
+                    total += n
+                    duration += row["ms"]
+                    clicks += n * {"tap":1,"double":2,"hold":0,"rapid":4}[g]
+                    gestures[g] += n
+                    hours[int(row["hour"])] += n
+                    part = parts.setdefault(row["part"], dict(n=0, duration=0, reactions=Counter(), gestures=Counter()))
+                    part["n"] += n
+                    part["duration"] += row["ms"]
+                    part["reactions"][REACTIONS[row["reaction"]]] += n
+                    part["gestures"][g] += n
+                episodes = conn.execute("SELECT count(*) FROM live2d_episodes WHERE start>=?", (since,)).fetchone()[0]
+                recent = [dict(row) for row in conn.execute(
+                    "SELECT * FROM live2d_episodes WHERE start>=? ORDER BY start DESC LIMIT 5", (since,))]
+                result[str(days)] = dict(total=total, duration=duration, clicks=clicks, episodes=episodes,
+                                         parts=parts, gestures=gestures, hours=hours, recent=recent)
+        return result
 
     def export_metrics(self, export_format: str = "json") -> str:
         """Export aggregated metrics only; never export journal or chat text."""
@@ -413,6 +543,8 @@ class AchievementService:
         now = datetime.now().isoformat(timespec="seconds")
         with self._connection() as conn:
             for key, _, _, _, _, metric, needed, _ in self._definitions():
+                if key.startswith("live2d_"):  # Recorded atomically with the touch, including its original time.
+                    continue
                 if metrics.get(metric, 0) >= needed:
                     conn.execute("INSERT OR IGNORE INTO unlocks(achievement_id, unlocked_at) VALUES (?, ?)", (key, now))
             rows = [dict(row) for row in conn.execute("SELECT achievement_id, unlocked_at, is_read FROM unlocks")]
@@ -477,15 +609,16 @@ class AchievementService:
             avatar_detail=avatar_detail,
             music_seconds=music_seconds,
             days_since_meet=days_since,
-            active_dates=len([row for row in rows if row["active_events"] > 0]),
+            active_dates=len([row for row in rows if (row["active_events"] or row["touch_count"]) > 0]),
         )
         metrics["avatar_duet"] = int(
             (avatar_detail["user_taps"] + avatar_detail["user_headpats"]) > 0
             and (avatar_detail["counter_taps"] + avatar_detail["counter_headpats"]
                  + avatar_detail["assistant_taps"] + avatar_detail["assistant_headpats"]) > 0
         )
-        metrics["active_14"] = sum(1 for day_key, row in by_day.items() if day_key >= (date.today() - timedelta(days=13)).isoformat() and row["active_events"] > 0)
-        metrics["active_45"] = sum(1 for day_key, row in by_day.items() if day_key >= (date.today() - timedelta(days=44)).isoformat() and row["active_events"] > 0)
+        metrics["active_14"] = sum(1 for day_key, row in by_day.items() if day_key >= (date.today() - timedelta(days=13)).isoformat() and (row["active_events"] or row["touch_count"]) > 0)
+        metrics["active_45"] = sum(1 for day_key, row in by_day.items() if day_key >= (date.today() - timedelta(days=44)).isoformat() and (row["active_events"] or row["touch_count"]) > 0)
+        metrics.update(self._touch_progress(rows))
         unlocked = self._unlock(metrics)
         all_achievements = []
         for key, title, chapter, description, art, metric, needed, hidden in self._definitions():
@@ -503,9 +636,10 @@ class AchievementService:
         visual_stats = stats.get_visual_stats()
         return {"user_name": "", "first_meet_date": first, "metrics": metrics,
                 "visual_stats": visual_stats,
+                "live2d": self.touch_summary(),
                 "avatar_summary": avatar_detail,
                 "today": {"chats": today_row.get("chat_turns", 0), "focus": today_row.get("focus_completed", 0), "capsules": today_row.get("capsules", 0), "notes": today_row.get("notes", 0), "tools": today_row.get("tools", 0)},
-                "active_days_30": sum(1 for day_key, row in by_day.items() if day_key >= (date.today() - timedelta(days=29)).isoformat() and row["active_events"] > 0),
+                "active_days_30": sum(1 for day_key, row in by_day.items() if day_key >= (date.today() - timedelta(days=29)).isoformat() and (row["active_events"] or row["touch_count"]) > 0),
                 "trail": trail, "daily_metrics": rows, "achievements": achievements, "events": entries, "journey_total": journey_total,
                 "new_unlocks": [item for item in all_achievements if item["unlocked_at"] and not item["is_read"]],
                 # 收藏页只展示普通成就和已经发现的隐藏成就，分子分母必须同口径。

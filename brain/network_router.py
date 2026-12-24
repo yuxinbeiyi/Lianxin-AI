@@ -189,13 +189,14 @@ def _run_chain(kind: str, invoke: Callable[[str], str | None]) -> str:
             try:
                 result = invoke(tool_id)
             except _QuotaExceeded:
+                logger.warning("网络工具 %s 额度耗尽或受到限流", tool_id)
                 attempts.append(f"{_META[tool_id]['name']}（额度耗尽）")
                 if not get_network_tool_order_config().get("fallback_on_quota", True):
                     return "网络请求未成功：当前优先工具额度已耗尽，且已关闭自动换下一个工具。"
                 break
             except Exception as exc:
                 result = None
-                logger.info("网络工具 %s 第 %s 次失败：%s", tool_id, number + 1, exc)
+                logger.warning("网络工具 %s 第 %s 次失败，类型=%s", tool_id, number + 1, type(exc).__name__)
             if result:
                 return result
             if number < _retry_count():
@@ -217,6 +218,9 @@ def search_web(query: str, max_results: int = 5) -> str:
 
 def fetch_url(url: str, max_length: int, legacy_handlers: dict[str, Callable[[str, int], str]]) -> str:
     """按用户设定的读取顺序抓取已有 URL；旧实现作为可靠适配器复用。"""
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "参数错误：读取网页需要有效的 HTTP(S) URL，不能使用搜索关键词代替。"
     handlers = {
         "firecrawl": lambda: _fetch_firecrawl(url, max_length),
         "http": lambda: _usable(legacy_handlers["http"](url, max_length)),
@@ -349,10 +353,12 @@ def _fetch_firecrawl(url: str, max_length: int) -> str | None:
     if response.status_code in (402, 429):
         raise _QuotaExceeded()
     if not response.ok:
+        logger.warning("Firecrawl 网页读取失败：HTTP %s", response.status_code)
         return None
     payload = response.json()
     markdown = str((payload.get("data") or {}).get("markdown") or "")
     if not markdown:
+        logger.warning("Firecrawl 网页读取未返回正文")
         return None
     if _is_spa_shell(markdown):
         logger.info("Firecrawl 返回 SPA 外壳（%d 行），视为空结果以触发降级", len(markdown.splitlines()))

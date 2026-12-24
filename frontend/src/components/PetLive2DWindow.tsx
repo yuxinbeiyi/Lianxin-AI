@@ -136,7 +136,9 @@ export function PetLive2DWindow() {
   const draggingRef = useRef(false);
   const pressRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const lastClickRef = useRef<{ x: number; y: number; at: number } | null>(null);
-  const clickTimesRef = useRef<number[]>([]);
+  const clickTimesRef = useRef<{ at: number; id: string }[]>([]);
+  const touchQueue = useRef(Promise.resolve());
+  const holdRef = useRef<{ waking: boolean; thinking: boolean } | null>(null);
   const talkExpressionRef = useRef("");
   const lastInteractionRef = useRef(0);
   const readyRef = useRef(false);
@@ -144,6 +146,7 @@ export function PetLive2DWindow() {
   const streamingRef = useRef(false);
   const thinkingRef = useRef(false);
   const talkingRef = useRef(false);
+  const dozeUntil = useRef(0);
   const visibleRef = useRef(true);
   const trackingEnabledRef = useRef(true);
   const trackingRangeRef = useRef(DEFAULT_TRACKING_RANGE_PX);
@@ -344,6 +347,10 @@ export function PetLive2DWindow() {
       if (!frame || event.source !== frame.contentWindow) return;
       const data = event.data as PlayerMessage | null;
       if (!data || data.source !== "lianxin-live2d") return;
+      if (data.type === "doze") {
+        dozeUntil.current = Date.now() + Number(data.duration);
+        return;
+      }
       if (data.type === "ready") {
         readyRef.current = true;
         setReady(true);
@@ -613,7 +620,6 @@ export function PetLive2DWindow() {
         }
         updateTalking();
       } else if (payload.kind === "live2d-cue") {
-        // 独立事件：精灵端不监听 pet-state 的这个 kind，天然隔离。
         applyCue(payload.cue);
       } else if (payload.kind === "emotion" || payload.kind === "base") {
         const talking = streamingRef.current || speakingRef.current;
@@ -769,6 +775,19 @@ export function PetLive2DWindow() {
       face,
       bubbles,
       chatFeedback,
+      await CheckMenuItem.new({
+        text: "交互反馈语言",
+        checked: !!settingsRef.current?.live2dInteractionLanguage,
+        action: () => {
+          const enabled = !settingsRef.current?.live2dInteractionLanguage;
+          void lianxinApi.savePetSettings({ values: { live2dInteractionLanguage: enabled } })
+            .then(({ values }) => {
+              settingsRef.current = values;
+              setSettings(values);
+              return emit("live2d-language-changed", values.live2dInteractionLanguage);
+            }).catch(() => undefined);
+        },
+      }),
       await PredefinedMenuItem.new({ item: "Separator" }),
       await MenuItem.new({ text: "试播说话动作", action: () => { sendToPlayer({ type: "react", name: "nod", priority: 2 }); startPreview(12000); } }),
       await MenuItem.new({ text: "停止试播", action: () => { previewUntilRef.current = 0; updateTalking(); } }),
@@ -886,6 +905,42 @@ export function PetLive2DWindow() {
       && ((hit.rx >= 0.26 && hit.rx <= 0.43) || (hit.rx >= 0.59 && hit.rx <= 0.76));
   };
 
+  function partAt(x: number, y: number) {
+    if (isThighClick(x, y)) return "inner";
+    if (isEarClick(x, y)) return "ear";
+    if (isLeftEyeClick(x, y)) return "leftEye";
+    if (isRightEyeClick(x, y)) return "rightEye";
+    if (isMouthClick(x, y)) return "mouth";
+    if (isTieClick(x, y)) return "tie";
+    if (isPonytailClick(x, y)) return "ponytail";
+    if (isBellyClick(x, y)) return "belly";
+    if (isChestClick(x, y)) return "chest";
+    if (isHandClick(x, y)) return (normalizedHit(x, y)?.rx ?? 0) < 0.5 ? "leftHand" : "rightHand";
+    if (isStretchClick(x, y)) return "waist";
+    if (isBlushClick(x, y)) return "torso";
+    if (isThighSideClick(x, y)) return "leg";
+    return y < layoutRef.current.height * 0.38 ? "head" : "body";
+  }
+
+  function feedback(part: string, gesture: string, reaction: string, count: number,
+                    id: string, replaces: string[] = [], duration = 0) {
+    const hold = gesture === "hold" ? holdRef.current : null;
+    const waking = hold?.waking ?? (Date.now() < dozeUntil.current);
+    dozeUntil.current = 0;
+    const thinking = !!hold?.thinking || thinkingRef.current;
+    const event = { id, part, gesture, reaction, count, waking };
+    const settings = settingsRef.current;
+    if (settings?.live2dTouchMemory || settings?.live2dTouchStats) {
+      // Preserve arrival order so a double/rapid gesture can replace preceding taps.
+      touchQueue.current = touchQueue.current.then(async () => {
+        await lianxinApi.recordTouch({ ...event, replaces, duration, thinking });
+      }).catch(() => undefined);
+    }
+    if (reaction === "none" || !settings?.live2dInteractionLanguage || thinking ||
+        speakingRef.current || streamingRef.current) return;
+    void emit("live2d-interaction", event).catch(() => undefined);
+  }
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button === 0) {
       pressRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
@@ -894,10 +949,11 @@ export function PetLive2DWindow() {
       try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* WebView 可能不支持 */ }
       // 按住头顶/头发 600ms 进入摸头状态；移动超过 10px 会按拖动取消。
       const hit = normalizedHit(event.clientX, event.clientY);
-      if (hit && hit.ry <= 0.23) {
+      if (hit && hit.ry <= 0.23 && partAt(event.clientX, event.clientY) === "head") {
         petTimerRef.current = window.setTimeout(() => {
           petTimerRef.current = null;
           pettingRef.current = true;
+          holdRef.current = { waking: Date.now() < dozeUntil.current, thinking: thinkingRef.current };
           sendToPlayer({ type: "petting", active: true });
         }, 600);
       }
@@ -933,6 +989,10 @@ export function PetLive2DWindow() {
     const wasDragging = draggingRef.current;
     pressRef.current = null;
     stopPetting();
+    if (press && wasPetting && !wasDragging && event.button === 0) {
+      feedback("head", "hold", "petting", 1, crypto.randomUUID(), [], Math.max(0, Date.now() - press.at));
+      holdRef.current = null;
+    }
     if (!press || wasDragging || event.button !== 0 || wasPetting) {
       draggingRef.current = false;
       return;
@@ -942,10 +1002,13 @@ export function PetLive2DWindow() {
     if (elapsed < 800 && distance <= DRAG_THRESHOLD_PX) {
       const now = Date.now();
       // 快速连戳：2.5s 内第 4 下直接生气，不受 800ms 单击冷却限制。
-      const taps = clickTimesRef.current.filter((at) => now - at <= 2500);
-      taps.push(now);
+      const id = crypto.randomUUID();
+      const taps = clickTimesRef.current.filter((tap) => now - tap.at <= 2500);
+      taps.push({ at: now, id });
       clickTimesRef.current = taps;
+      const part = partAt(event.clientX, event.clientY);
       if (taps.length >= 4) {
+        feedback(part, "rapid", "angry", 4, id, taps.slice(0, -1).map((tap) => tap.id));
         clickTimesRef.current = [];
         lastClickRef.current = null;
         lastInteractionRef.current = now;
@@ -958,79 +1021,46 @@ export function PetLive2DWindow() {
       // 双击按部位区分；priority=3 可打断第一次单击刚触发的动作。
       const isDouble = !!prev && now - prev.at <= 350
         && Math.hypot(event.clientX - prev.x, event.clientY - prev.y) <= 20;
-      if (isDouble) {
-        lastClickRef.current = null;
-        lastInteractionRef.current = now;
-        if (isLeftEyeClick(event.clientX, event.clientY)) reaction("winklaction", 3);
-        else if (isRightEyeClick(event.clientX, event.clientY)) reaction("winkaction", 3);
-        else if (isEarClick(event.clientX, event.clientY)) reaction("shyaction", 3);
-        else if (isMouthClick(event.clientX, event.clientY)) reaction("surpriseaction", 3);
-        else if (isBlushClick(event.clientX, event.clientY)) reaction("halfblush", 3);
-        else if (isThighClick(event.clientX, event.clientY)) {
-          // 大腿中间：动作保持踮脚尖的双击兜底，气泡改为生气。
-          reaction("giggle", 3);
-          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: "rage" });
-        }
-        else if (event.clientY < layoutRef.current.height * 0.38) reaction("headpat", 3);
-        else reaction("giggle", 3);
-      } else if (now - lastInteractionRef.current >= 800) {
+      if (!isDouble && now - lastInteractionRef.current < 800) {
+        feedback(part, "tap", "none", taps.length, id);
         lastClickRef.current = { x: event.clientX, y: event.clientY, at: now };
-        lastInteractionRef.current = now;
-        if (isThighClick(event.clientX, event.clientY)) {
-          // 大腿中间（含原内侧）：踮脚尖 + 脸红 + 愤怒气泡（rage.png）。
-          reaction("tiptoe");
-          reaction("blush");
-          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: "rage" });
-        }
-        else if (isEarClick(event.clientX, event.clientY)) reaction("shyaction");
-        else if (isLeftEyeClick(event.clientX, event.clientY)) reaction("winklaction");
-        else if (isRightEyeClick(event.clientX, event.clientY)) reaction("winkaction");
-        else if (isMouthClick(event.clientX, event.clientY)) {
-          // 嘴：三选一。表情/动作由播放器自带气泡带出（惊讶→alert、摇头→rage、
-          // 闭眼脸红→heart）；闭眼 3 秒由播放器 eyesclosed 参数动画实现。
-          reaction(pickMouthReaction());
-        }
-        else if (isTieClick(event.clientX, event.clientY)) {
-          // 领带：伸懒腰 + 闪光气泡；播放器会清掉脸红状态（不脸红）。
-          reaction("stretch");
-          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: "sparkle" });
-        }
-        else if (isPonytailClick(event.clientX, event.clientY)) {
-          // 单马尾：随机摇晃/点头/摇头。
-          reaction(pickPonytailAction());
-        }
-        else if (isBellyClick(event.clientX, event.clientY)) {
-          // 肚子：随机涂鸦/汗滴气泡 + 随机左右摇晃/摇头动作。
-          // 判定在胸部之前，避免肚子 ry 0.58-0.60 的上沿被胸部抢走。
-          reaction(pickBellyAction());
-          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: pickBellyBubble() });
-        }
-        else if (isChestClick(event.clientX, event.clientY)) {
-          // 胸部：保留原有脸红，新增摇头动作，叠加随机符号气泡。
-          // 注意顺序：shake 自带 rage 气泡，显式气泡在后面发出将其覆盖为随机气泡。
-          reaction("blush");
-          reaction("shake");
-          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: pickChestThighBubble() });
-        }
-        else if (isHandClick(event.clientX, event.clientY)) {
-          // 手：左手向左低头看、右手向右低头看，幅度翻倍；显式 alert 气泡。
-          // hit.rx < 0.5 为画面左手（源图左侧），>= 0.5 为画面右手。
-          const hit = normalizedHit(event.clientX, event.clientY);
-          reaction(hit && hit.rx < 0.5 ? "lookdownleft" : "lookdownright");
-          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: "alert" });
-        }
-        else if (isStretchClick(event.clientX, event.clientY)) reaction("stretch");
-        else if (isBlushClick(event.clientX, event.clientY)) reaction("blush");
-        else if (isThighSideClick(event.clientX, event.clientY)) {
-          // 大腿两侧（非私处）：保留点头动作，叠加随机符号气泡。
-          reaction("tap");
-          if (bubblesRef.current) sendToPlayer({ type: "bubble", name: pickChestThighBubble() });
-        }
-        else if (event.clientY < layoutRef.current.height * 0.38) {
-          // 头部（头顶/头发，未命中五官）：随机歪头/摇头/微笑/单眨眼。
-          reaction(HEAD_TAP_REACTIONS[Math.floor(Math.random() * HEAD_TAP_REACTIONS.length)]);
-        } else reaction("tap");
+        return;
       }
+      lastInteractionRef.current = now;
+      lastClickRef.current = isDouble ? null : { x: event.clientX, y: event.clientY, at: now };
+      let action = "tap";
+      let bubble = "";
+      if (isDouble) {
+        if (part === "leftEye") action = "winklaction";
+        else if (part === "rightEye") action = "winkaction";
+        else if (part === "ear") action = "shyaction";
+        else if (part === "mouth") action = "surpriseaction";
+        else if (isBlushClick(event.clientX, event.clientY)) action = "halfblush";
+        else if (part === "inner") { action = "giggle"; bubble = "rage"; }
+        else action = event.clientY < layoutRef.current.height * 0.38 ? "headpat" : "giggle";
+      } else {
+        switch (part) {
+          case "inner": action = "tiptoe"; bubble = "rage"; break;
+          case "ear": action = "shyaction"; break;
+          case "leftEye": action = "winklaction"; break;
+          case "rightEye": action = "winkaction"; break;
+          case "mouth": action = pickMouthReaction(); break;
+          case "tie": action = "stretch"; bubble = "sparkle"; break;
+          case "ponytail": action = pickPonytailAction(); break;
+          case "belly": action = pickBellyAction(); bubble = pickBellyBubble(); break;
+          case "chest": reaction("blush"); action = "shake"; bubble = pickChestThighBubble(); break;
+          case "leftHand": action = "lookdownleft"; bubble = "alert"; break;
+          case "rightHand": action = "lookdownright"; bubble = "alert"; break;
+          case "waist": action = "stretch"; break;
+          case "torso": action = "blush"; break;
+          case "leg": bubble = pickChestThighBubble(); break;
+          case "head": action = HEAD_TAP_REACTIONS[Math.floor(Math.random() * HEAD_TAP_REACTIONS.length)]; break;
+        }
+      }
+      reaction(action, isDouble ? 3 : 2);
+      if (action === "tiptoe") reaction("blush");
+      if (bubble && bubblesRef.current) sendToPlayer({ type: "bubble", name: bubble });
+      feedback(part, isDouble ? "double" : "tap", action, taps.length, id, isDouble ? [taps[taps.length - 2].id] : []);
     }
     draggingRef.current = false;
   };
