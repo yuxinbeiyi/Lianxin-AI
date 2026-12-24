@@ -196,3 +196,13 @@ run.python.txt
 # 微信本地直连通道的运行时数据（含数据库解密密钥/聊天缓存，严禁提交）
 .wechat-local/
 wechatauto_logs/
+
+# Vendored NetEase sources; runtime data stays outside the repository.
+!vendor/
+!vendor/netease-music-mcp/
+!vendor/netease-music-mcp/**
+vendor/netease-music-mcp/node_modules/
+vendor/netease-music-mcp/mpv.exe
+vendor/netease-music-mcp/*.bak-*
+vendor/netease-music-mcp/.volume.json
+vendor/netease-music-mcp/.listening-state.json

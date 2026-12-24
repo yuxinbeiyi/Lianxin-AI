@@ -780,3 +780,11 @@ MIT 许可证仅覆盖项目维护者拥有著作权的源代码；第三方依�
 本项目仅供学习、研究和个人使用。使用者应自行遵守所在地法律法规、第三方 API 服务条款以及相关平台规则。项目不对模型输出、外部服务、浏览器操作或用户数据损失承担保证责任。
 
 ![莲心 · 红瞳](assets/主界面背景图/0和1之间的少女（红瞳）.png)
+
+## 网易云音乐（可选功能）
+
+需要 Node.js 24 或更新版本、全局安装的 neteasecli，以及可在 PATH 中运行的 mpv。Windows 用户可运行 tools/setup_netease_music.bat 安装服务依赖和 neteasecli，并检查 mpv。请另行安装 mpv 并将其加入 PATH。
+
+在浏览器登录网易云音乐后，执行 neteasecli auth login，按提示导入浏览器 Cookie，然后重启莲心。登录数据属于个人凭据，请勿提交或分享。网络环境限制或歌曲版权可能影响播放。
+
+手动安装时，在 vendor/netease-music-mcp 执行 npm install，再执行 npm install -g neteasecli，并确认 node --version 与 mpv --version。播放状态默认位于用户目录 ~/.lianxin/netease/.listening-state.json，旧安装的状态文件仍可读取。可用 LIANXIN_NETEASE_SERVER_JS 指定已有服务入口，用 LIANXIN_NETEASE_STATE_FILE 指定状态文件。

@@ -225,7 +225,9 @@ def _create_agent(manifest: Dict, service_dir: Path) -> Optional[Any]:
 
 def _expand_external_command(command: list) -> list:
     """展开 MCP 清单中的跨机器路径占位符，避免提交个人目录。"""
+    from utils.paths import get_netease_server_js
     replacements = {
+        "{netease_server_js}": str(get_netease_server_js()),
         "{project_root}": str(_MCP_DIR.parent),
         "{user_home}": str(Path.home()),
     }

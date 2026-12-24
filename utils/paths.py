@@ -58,6 +58,16 @@ def migrate_legacy_files():
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+def get_netease_server_js() -> Path:
+    """按显式配置、随项目分发、旧安装的顺序解析服务入口。"""
+    override = os.environ.get("LIANXIN_NETEASE_SERVER_JS", "").strip()
+    if override:
+        return Path(override).expanduser()
+    vendor = _PROJECT_ROOT / "vendor" / "netease-music-mcp" / "src" / "server.js"
+    legacy = _PROJECT_ROOT / "参考项目" / "功能" / "netease-music-mcp-main" / "src" / "server.js"
+    return vendor if vendor.is_file() or not legacy.is_file() else legacy
+
+
 def _netease_state_candidates() -> list:
     return [
         get_user_data_dir() / "netease" / ".listening-state.json",
@@ -72,7 +82,7 @@ def get_netease_state_file() -> Path:
     """netease-music-mcp 播放状态文件位置。
 
     优先使用环境变量 LIANXIN_NETEASE_STATE_FILE；否则依次探测用户数据目录、
-    参考项目目录，返回第一个已存在的路径；都不存在时返回参考项目默认路径。
+    参考项目目录，返回第一个已存在的路径；都不存在时返回用户数据目录默认路径。
     """
     override = os.environ.get("LIANXIN_NETEASE_STATE_FILE", "").strip()
     if override:
@@ -84,7 +94,7 @@ def get_netease_state_file() -> Path:
                 return candidate
         except OSError:
             continue
-    return candidates[1]
+    return candidates[0]
 
 
 def get_netease_state_file_candidates() -> list:

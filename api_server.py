@@ -2835,10 +2835,8 @@ class LianxinBridge:
         """仅在端口无人监听时拉起独立 Web 播放器进程。"""
         self._reap_netease_proc()
         try:
-            server_js = (
-                Path(__file__).resolve().parent
-                / "参考项目" / "功能" / "netease-music-mcp-main" / "src" / "server.js"
-            )
+            from utils.paths import get_netease_server_js
+            server_js = get_netease_server_js()
             cwd = server_js.parent.parent
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             sink = self._netease_web_player_log()
@@ -2875,6 +2873,29 @@ class LianxinBridge:
                 f"子进程仍在启动中 (PID {proc.pid})" if rc is None
                 else f"子进程已退出 rc={rc} (PID {proc.pid})"
             )
+        import shutil
+        from utils.paths import get_netease_server_js
+        server = get_netease_server_js()
+        if not server.is_file():
+            parts.append("找不到网易云服务入口，检查 LIANXIN_NETEASE_SERVER_JS")
+        node = shutil.which("node")
+        if not node:
+            parts.append("未找到 Node.js 24+，安装后运行 tools\\setup_netease_music.bat")
+        else:
+            try:
+                version = subprocess.run([node, "--version"], capture_output=True, text=True,
+                                         timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if version.returncode or int(version.stdout.strip().lstrip("v").split(".")[0]) < 24:
+                    parts.append("Node.js 版本过低，请安装 24 或更新版本")
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                parts.append("无法检测 Node.js 版本，请检查 Node.js 24+ 安装")
+        if not (server.parent.parent / "node_modules" / "@modelcontextprotocol" / "sdk").is_dir():
+            parts.append("服务依赖未安装，请运行 tools\\setup_netease_music.bat")
+        if not shutil.which("neteasecli") and not shutil.which("neteasecli.cmd"):
+            parts.append("未找到 neteasecli，请运行 tools\\setup_netease_music.bat")
+        legacy_mpv = Path(__file__).resolve().parent / "参考项目" / "功能" / "netease-music-mcp-main" / "mpv.exe"
+        if not shutil.which("mpv") and not legacy_mpv.is_file():
+            parts.append("未找到 mpv，请安装并加入 PATH")
         parts.append("端口已被占用" if self._netease_port_listening() else "端口无人监听")
         if self._netease_last_spawn_error:
             parts.append(f"spawn 异常: {self._netease_last_spawn_error}")
