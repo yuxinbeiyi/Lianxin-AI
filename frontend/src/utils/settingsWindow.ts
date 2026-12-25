@@ -56,16 +56,19 @@ async function readNoteGeometry(): Promise<{ x: number; y: number; width: number
   }
 }
 
-export function openSettingsWindow(id: SettingsWindowId): Promise<boolean> {
+export type SettingsFocusTarget = "avatar-user" | "avatar-assistant" | "avatar-character" | "wallpaper";
+
+export function openSettingsWindow(id: SettingsWindowId, focus?: SettingsFocusTarget): Promise<boolean> {
+  if (id === "settings" && focus) localStorage.setItem("lianxin.settings-focus", focus);
   if (!("__TAURI_INTERNALS__" in window)) return Promise.resolve(false);
   const pending = pendingWindows.get(id);
   if (pending) return pending;
-  const opening = createSettingsWindow(id).finally(() => pendingWindows.delete(id));
+  const opening = createSettingsWindow(id, focus).finally(() => pendingWindows.delete(id));
   pendingWindows.set(id, opening);
   return opening;
 }
 
-async function createSettingsWindow(id: SettingsWindowId): Promise<boolean> {
+async function createSettingsWindow(id: SettingsWindowId, focus?: SettingsFocusTarget): Promise<boolean> {
   try {
     const label = `settings-${id}`;
     const existing = await WebviewWindow.getByLabel(label);
@@ -73,6 +76,10 @@ async function createSettingsWindow(id: SettingsWindowId): Promise<boolean> {
       await existing.unminimize().catch(() => undefined);
       await existing.show().catch(() => undefined);
       await existing.setFocus().catch(() => undefined);
+      if (id === "settings" && focus) {
+        const { emit } = await import("@tauri-apps/api/event");
+        await emit("settings-focus-target", focus).catch(() => undefined);
+      }
       return true;
     }
     const spec = settingsWindows[id];

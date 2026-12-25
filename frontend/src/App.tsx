@@ -97,7 +97,7 @@ import { BilibiliMessageLine } from "./components/BilibiliMessageLine";
 import { MessageContent } from "./components/MessageContent";
 import { VisionPanel } from "./components/VisionPanel";
 import { openVisionWindow } from "./utils/visionWindow";
-import { isSettingsWindowId, openSettingsWindow } from "./utils/settingsWindow";
+import { isSettingsWindowId, openSettingsWindow, type SettingsFocusTarget } from "./utils/settingsWindow";
 import { openPetMode, toggleActivePetMode } from "./utils/petWindows";
 import { SocialChatPanel } from "./components/SocialChatPanel";
 
@@ -276,6 +276,7 @@ function MessageAvatar({
   onInteraction?: (action: "tap" | "headpat") => void;
   interacting?: boolean;
   talking?: boolean;
+  onChangeAvatar?: (target: "avatar-user" | "avatar-assistant") => void;
 }) {
   const sizeClass = compact ? "avatar-small" : "avatar-chat";
   const pressTimer = useRef<number | null>(null);
@@ -321,7 +322,10 @@ function MessageAvatar({
         onMouseDown={startPress}
         onMouseUp={clearPress}
         onMouseLeave={clearPress}
-        onContextMenu={(event) => event.preventDefault()}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        }}
       >
         <img
           src={avatar?.assistantDataUrl || "/lianxin-avatar.png"}
@@ -334,6 +338,10 @@ function MessageAvatar({
     <div
       className={`avatar ${sizeClass} user-avatar ${interacting ? "avatar-interacting" : ""}`}
       style={avatarStyle}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
     >
       {avatar?.userDataUrl ? (
         <img src={avatar.userDataUrl} alt="我" />
@@ -741,6 +749,7 @@ function MessageItem({
   onQuote,
   onDelete,
   onContextMenu,
+  onChangeAvatar,
   searchActive = false,
 }: {
   message: Message;
@@ -753,6 +762,7 @@ function MessageItem({
   onQuote?: (message: Message) => void;
   onDelete?: (message: Message) => void;
   onContextMenu?: (event: MouseEvent<HTMLDivElement>, message: Message) => void;
+  onChangeAvatar?: (target: "avatar-user" | "avatar-assistant") => void;
   searchActive?: boolean;
 }) {
   if (message.kind === "interaction")
@@ -764,7 +774,7 @@ function MessageItem({
   if (message.kind === "task")
     return (
       <div className="message-row assistant-row">
-        <MessageAvatar role="assistant" avatar={avatar} />
+        <MessageAvatar role="assistant" avatar={avatar} onChangeAvatar={onChangeAvatar} />
         <div className="message-column">
           <div className="message-meta">
             <strong>莲心</strong>
@@ -780,6 +790,7 @@ function MessageItem({
         <MessageAvatar
           role="assistant"
           avatar={avatar}
+          onChangeAvatar={onChangeAvatar}
           onInteraction={onInteraction}
           interacting={interacting}
         />
@@ -805,6 +816,7 @@ function MessageItem({
         <MessageAvatar
           role={message.role}
           avatar={avatar}
+          onChangeAvatar={onChangeAvatar}
           onInteraction={
             message.role === "assistant" ? onInteraction : undefined
           }
@@ -859,6 +871,7 @@ function MessageItem({
         <MessageAvatar
           role={message.role}
           avatar={avatar}
+          onChangeAvatar={onChangeAvatar}
           interacting={message.role === "user" ? userInteracting : false}
         />
         <div className="message-column">
@@ -890,6 +903,7 @@ function MessageItem({
       <MessageAvatar
         role={message.role}
         avatar={avatar}
+        onChangeAvatar={onChangeAvatar}
         onInteraction={message.role === "assistant" ? onInteraction : undefined}
         interacting={
           message.role === "assistant" ? interacting : userInteracting
@@ -1007,6 +1021,7 @@ function ChatWorkspace({
   runtimeDeciding,
   searchTargetId,
   composerResetKey,
+  onChangeAvatar,
 }: {
   messages: Message[];
   segmentBubblesFor: (message: Message) => string[];
@@ -1046,6 +1061,7 @@ function ChatWorkspace({
   runtimeDeciding?: boolean;
   searchTargetId?: string;
   composerResetKey: number;
+  onChangeAvatar: (target: SettingsFocusTarget) => void;
 }) {
   const [draft, setDraft] = useState("");
   const [memoryActivationArmed, setMemoryActivationArmed] = useState(false);
@@ -1310,6 +1326,7 @@ function ChatWorkspace({
                           )
                         }
                         onContextMenu={openContextMenu}
+                        onChangeAvatar={onChangeAvatar}
                          searchActive={String(message.id) === searchTargetId}
                       />
                     ))}
@@ -1792,12 +1809,14 @@ function CompanionRail({
   onControl,
   axis,
   avatar,
+  onChangeCharacter,
 }: {
   online?: boolean;
   music: MusicState;
   onControl: (action: string) => void;
   axis: FiveAxisState;
   avatar?: AvatarState;
+  onChangeCharacter?: () => void;
 }) {
   const [axisOpen, setAxisOpen] = useState(false);
   const toggleAxis = () => setAxisOpen((open) => !open);
@@ -2116,6 +2135,7 @@ function pickFresherMusicState(next: MusicState, current: MusicState): MusicStat
   return (next.stateVersion ?? 0) >= (current.stateVersion ?? 0) ? next : current;
 }
 export function App() {
+  const [desktopContextMenu, setDesktopContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceId>("chat");
   const [managementOpen, setManagementOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>(demoMessages);
@@ -2142,6 +2162,19 @@ export function App() {
     setSearchQuery("");
     setSearchActiveIndex(0);
   }, []);
+  const handleDesktopContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    if ((event.target as HTMLElement).closest(".message-bubble")) return;
+    setDesktopContextMenu({ x: event.clientX, y: event.clientY });
+  };
+  const desktopContextMenuElement = desktopContextMenu && <>
+    <div className="context-menu-backdrop" onClick={() => setDesktopContextMenu(null)} />
+    <div className="bubble-context-menu" style={{ left: desktopContextMenu.x, top: desktopContextMenu.y }}>
+      {([ ["avatar-character", "更换莲心角色图"], ["avatar-user", "更换我的头像"], ["avatar-assistant", "更换莲心头像"], ["wallpaper", "更换聊天壁纸"] ] as const).map(([target, label]) => (
+        <button key={target} type="button" onClick={() => { setDesktopContextMenu(null); void openSettingsWindow("settings", target); }}>{label}</button>
+      ))}
+    </div>
+  </>;
   const moveSearch = useCallback((direction: 1 | -1) => {
     if (!searchMatches.length) return;
     setSearchActiveIndex((current) => (current + direction + searchMatches.length) % searchMatches.length);
@@ -3574,7 +3607,8 @@ export function App() {
   })();
   if (activeWorkspace === "time-capsule")
     return (
-      <div className="app-shell">
+      <div className="app-shell" onContextMenuCapture={handleDesktopContextMenu}>
+        {desktopContextMenuElement}
         <div
           className="wallpaper"
           style={{ opacity: background.enabled ? 1 : 0 }}
@@ -3616,6 +3650,7 @@ export function App() {
               onControl={controlMusic}
               axis={axis}
               avatar={avatar}
+              onChangeCharacter={() => void openSettingsWindow("settings", "avatar-character")}
             />
           </div>
         </div>
@@ -3650,7 +3685,8 @@ export function App() {
       />
     );
   return (
-    <div className="app-shell">
+    <div className="app-shell" onContextMenuCapture={handleDesktopContextMenu}>
+      {desktopContextMenuElement}
       <div
         className="wallpaper"
         style={{ opacity: background.enabled ? 1 : 0 }}
@@ -3699,6 +3735,7 @@ export function App() {
                 composerResetKey={composerResetKey}
                 onSend={handleSend}
                 onInteraction={handleAvatarInteraction}
+                onChangeAvatar={(target) => void openSettingsWindow("settings", target)}
                 interactionThinking={interactionThinking}
                 proactiveThinking={proactiveThinking}
                 busy={busy}
@@ -3737,6 +3774,7 @@ export function App() {
             onControl={controlMusic}
             axis={axis}
             avatar={avatar}
+            onChangeCharacter={() => void openSettingsWindow("settings", "avatar-character")}
           />
         </div>
       </div>
